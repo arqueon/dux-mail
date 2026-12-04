@@ -52,7 +52,7 @@ Modern email clients distract you with tracking pixels, remote scripts, and heav
 ### 🛡️ Distraction-Free Triage & Safety Net
 *   **40-Second Undo Banner:** Destructive triage actions (Archive, Trash, Snooze, Spam) hold a 40-second undo window before flushing.
 *   **Silent & Interactive Attachments:** Open or save attachments natively from the UI (`~/.cache/duxmail/attachments/`, `0600`), or fetch attachment metadata and UTF-8 text previews silently from agents via `attachments.fetch`.
-*   **Dynamic Material 3 Theme & i18n:** Syncs live with Dux Shell colors and typography (`dms-colors.json`) and ships English (`en`), Spanish (`es`), and Brazilian Portuguese (`pt`) translations.
+*   **Dynamic Material 3 Theme & i18n:** Syncs live with Dux Shell colors and typography (`dms-colors.json`) and ships English (`en`), Spanish (`es`), Brazilian Portuguese (`pt`), and Simplified Chinese (`zh`) translations.
 
 ---
 

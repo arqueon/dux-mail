@@ -1,0 +1,164 @@
+{
+  "%1 accounts · ": {
+    "%1 accounts · ": "%1 个账户 · "
+  },
+  "%1 unread": {
+    "%1 unread": "%1 封未读"
+  },
+  "(no subject)": {
+    "(no subject)": "（无主题）"
+  },
+  "Account": {
+    "Account": "账户"
+  },
+  "Collapse the pill while there is no unread mail": {
+    "Collapse the pill while there is no unread mail": "没有未读邮件时收起胶囊"
+  },
+  "Daemon stopped": {
+    "Daemon stopped": "守护进程已停止"
+  },
+  "Dux Mail is stopped. Click the title above to start it.": {
+    "Dux Mail is stopped. Click the title above to start it.": "Dux Mail 已停止。点击上方标题即可启动。"
+  },
+  "Do-not-disturb indicator": {
+    "Do-not-disturb indicator": "免打扰指示器"
+  },
+  "Hide when inbox is clear": {
+    "Hide when inbox is clear": "收件箱清空时隐藏"
+  },
+  "Inbox": {
+    "Inbox": "收件箱"
+  },
+  "Inbox clear": {
+    "Inbox clear": "收件箱已清空"
+  },
+  "Live unread badge and triage popout for Dux Mail. Left click opens the popout, middle click toggles the app, and right click syncs.": {
+    "Live unread badge and triage popout for Dux Mail. Left click opens the popout, middle click toggles the app, and right click syncs.": "Dux Mail 的实时未读徽标与分拣弹窗。左键单击打开弹窗，中键单击切换应用，右键单击同步。"
+  },
+  "No mail in the inbox.": {
+    "No mail in the inbox.": "收件箱中没有邮件。"
+  },
+  "No starred mail.": {
+    "No starred mail.": "没有已加星标的邮件。"
+  },
+  "Show a small dot while Dux Mail's DND mode is active": {
+    "Show a small dot while Dux Mail's DND mode is active": "Dux Mail 的免打扰模式启用时显示一个小圆点"
+  },
+  "Starred": {
+    "Starred": "已加星标"
+  },
+  "Compose": {
+    "Compose": "撰写"
+  },
+  "Sync now": {
+    "Sync now": "立即同步"
+  },
+  "Close": {
+    "Close": "关闭"
+  },
+  "Archive": {
+    "Archive": "归档"
+  },
+  "Move to Inbox": {
+    "Move to Inbox": "移回收件箱"
+  },
+  "Move to trash": {
+    "Move to trash": "移到垃圾箱"
+  },
+  "Snooze": {
+    "Snooze": "延后"
+  },
+  "Open in webmail": {
+    "Open in webmail": "在网页邮箱中打开"
+  },
+  "Reply": {
+    "Reply": "回复"
+  },
+  "Disable do not disturb": {
+    "Disable do not disturb": "关闭免打扰"
+  },
+  "Enable do not disturb": {
+    "Enable do not disturb": "开启免打扰"
+  },
+  "Mark as read": {
+    "Mark as read": "标记为已读"
+  },
+  "Mark as unread": {
+    "Mark as unread": "标记为未读"
+  },
+  "Remove star": {
+    "Remove star": "取消星标"
+  },
+  "Star": {
+    "Star": "加星标"
+  },
+  "The request failed. Open Dux Mail to check the account and retry.": {
+    "The request failed. Open Dux Mail to check the account and retry.": "请求失败。请打开 Dux Mail 检查账户后重试。"
+  },
+  "Dux Mail": {
+    "Dux Mail": "Dux Mail"
+  },
+  "Draft": {
+    "Draft": "草稿"
+  },
+  "me": {
+    "me": "我"
+  },
+  "Drafts": {
+    "Drafts": "草稿"
+  },
+  "Edit draft": {
+    "Edit draft": "编辑草稿"
+  },
+  "No drafts.": {
+    "No drafts.": "没有草稿。"
+  },
+  "Dux Mail (dmail) is required": {
+    "Dux Mail (dmail) is required": "需要 Dux Mail (dmail)"
+  },
+  "This plugin needs the Dux Mail desktop app (dmail daemon). Install via AUR (paru -S dux-mail) or from source (github.com/arqueon/dux-mail), enable the daemon (systemctl --user enable --now dmail), and re-enable this plugin. Runtime dependencies: quickshell, xdg-utils, optional gnome-keyring (source builds also need go and git).": {
+    "This plugin needs the Dux Mail desktop app (dmail daemon). Install via AUR (paru -S dux-mail) or from source (github.com/arqueon/dux-mail), enable the daemon (systemctl --user enable --now dmail), and re-enable this plugin. Runtime dependencies: quickshell, xdg-utils, optional gnome-keyring (source builds also need go and git).": "此插件需要 Dux Mail 桌面应用（dmail 守护进程）。可通过 AUR 安装（paru -S dux-mail）或从源码安装（github.com/arqueon/dux-mail），启用守护进程（systemctl --user enable --now dmail），然后重新启用此插件。运行时依赖：quickshell、xdg-utils、可选的 gnome-keyring（从源码构建还需要 go 和 git）。"
+  },
+  "Not installed yet? Install dux-mail (paru -S dux-mail or from source) and run: systemctl --user enable --now dmail": {
+    "Not installed yet? Install dux-mail (paru -S dux-mail or from source) and run: systemctl --user enable --now dmail": "尚未安装？安装 dux-mail（paru -S dux-mail 或从源码安装）并运行：systemctl --user enable --now dmail"
+  },
+  "Install & setup guide": {
+    "Install & setup guide": "安装与设置指南"
+  },
+  "No accounts configured yet. Open Dux Mail to add Gmail (Client 1 OAuth), Microsoft Graph, or IMAP accounts — and set up Client 2 in Settings → AI / MCP if you use dmail mcp.": {
+    "No accounts configured yet. Open Dux Mail to add Gmail (Client 1 OAuth), Microsoft Graph, or IMAP accounts — and set up Client 2 in Settings → AI / MCP if you use dmail mcp.": "尚未配置账户。打开 Dux Mail 添加 Gmail（客户端 1 OAuth）、Microsoft Graph 或 IMAP 账户 — 如果你使用 dmail mcp，请在“设置 → AI / MCP”中设置客户端 2。"
+  },
+  "Open Dux Mail": {
+    "Open Dux Mail": "打开 Dux Mail"
+  },
+  "Setup: install, accounts & Gmail MCP": {
+    "Setup: install, accounts & Gmail MCP": "设置：安装、账户与 Gmail MCP"
+  },
+  "1. Install Dux Mail (dmail) & dependencies": {
+    "1. Install Dux Mail (dmail) & dependencies": "1. 安装 Dux Mail (dmail) 与依赖"
+  },
+  "This plugin cannot work without the Dux Mail app (dmail daemon). Runtime dependencies: quickshell, xdg-utils, and optional gnome-keyring (source builds also need go >= 1.25 and git). Arch/AUR: paru -S dux-mail && systemctl --user enable --now dmail. From source: git clone https://github.com/arqueon/dux-mail && cd dux-mail && make build && make install PREFIX=~/.local && make install-systemd && systemctl --user enable --now dmail.": {
+    "This plugin cannot work without the Dux Mail app (dmail daemon). Runtime dependencies: quickshell, xdg-utils, and optional gnome-keyring (source builds also need go >= 1.25 and git). Arch/AUR: paru -S dux-mail && systemctl --user enable --now dmail. From source: git clone https://github.com/arqueon/dux-mail && cd dux-mail && make build && make install PREFIX=~/.local && make install-systemd && systemctl --user enable --now dmail.": "没有 Dux Mail 应用（dmail 守护进程）时此插件无法工作。运行时依赖：quickshell、xdg-utils 和可选的 gnome-keyring（从源码构建还需要 go >= 1.25 和 git）。Arch/AUR：paru -S dux-mail && systemctl --user enable --now dmail。从源码：git clone https://github.com/arqueon/dux-mail && cd dux-mail && make build && make install PREFIX=~/.local && make install-systemd && systemctl --user enable --now dmail。"
+  },
+  "2. Desktop mail accounts (Client 1 OAuth)": {
+    "2. Desktop mail accounts (Client 1 OAuth)": "2. 桌面邮件账户（客户端 1 OAuth）"
+  },
+  "Open Dux Mail (Add account) or run dmail account setup google + dmail account add google. For Gmail desktop sync, create a Desktop OAuth client in Google Cloud Console (Google Auth Platform → Clients) with “Use this client for an AI-powered agent” unchecked. Microsoft Graph and IMAP/SMTP accounts are configured here too.": {
+    "Open Dux Mail (Add account) or run dmail account setup google + dmail account add google. For Gmail desktop sync, create a Desktop OAuth client in Google Cloud Console (Google Auth Platform → Clients) with “Use this client for an AI-powered agent” unchecked. Microsoft Graph and IMAP/SMTP accounts are configured here too.": "打开 Dux Mail（添加账户）或运行 dmail account setup google + dmail account add google。对于 Gmail 桌面同步，请在 Google Cloud Console（Google Auth Platform → Clients）中创建桌面 OAuth 客户端，并保持“Use this client for an AI-powered agent”未勾选。Microsoft Graph 和 IMAP/SMTP 账户也在此处配置。"
+  },
+  "3. AI agents / dmail mcp (Client 2 OAuth)": {
+    "3. AI agents / dmail mcp (Client 2 OAuth)": "3. AI 代理 / dmail mcp（客户端 2 OAuth）"
+  },
+  "Optional, set up AFTER adding your Gmail account — only needed if you connect AI agents (dmail mcp) to Gmail. In Google Cloud Console (Google Auth Platform → Clients), create a second Desktop OAuth client with “Use this client for an AI-powered agent” checked and Gmail MCP Service (gmailmcp.googleapis.com) enabled (same Google Cloud project works, with billing disabled). Import its JSON and authorize accounts directly inside Dux Mail under Settings → AI / MCP — or run dmail mcp auth setup --client-json <file>, dmail mcp auth login, and dmail mcp auth test. Microsoft Graph and IMAP accounts work automatically with no second OAuth client.": {
+    "Optional, set up AFTER adding your Gmail account — only needed if you connect AI agents (dmail mcp) to Gmail. In Google Cloud Console (Google Auth Platform → Clients), create a second Desktop OAuth client with “Use this client for an AI-powered agent” checked and Gmail MCP Service (gmailmcp.googleapis.com) enabled (same Google Cloud project works, with billing disabled). Import its JSON and authorize accounts directly inside Dux Mail under Settings → AI / MCP — or run dmail mcp auth setup --client-json <file>, dmail mcp auth login, and dmail mcp auth test. Microsoft Graph and IMAP accounts work automatically with no second OAuth client.": "可选，请在添加 Gmail 账户之后设置 — 仅当你将 AI 代理（dmail mcp）连接到 Gmail 时才需要。在 Google Cloud Console（Google Auth Platform → Clients）中，创建第二个桌面 OAuth 客户端，勾选“Use this client for an AI-powered agent”并启用 Gmail MCP 服务（gmailmcp.googleapis.com）（可复用同一 Google Cloud 项目，并关闭计费）。导入其 JSON，然后在 Dux Mail 的“设置 → AI / MCP”中直接为账户授权 — 或运行 dmail mcp auth setup --client-json <file>、dmail mcp auth login 和 dmail mcp auth test。Microsoft Graph 和 IMAP 账户无需第二个 OAuth 客户端即可自动工作。"
+  },
+  "Install & dependencies": {
+    "Install & dependencies": "安装与依赖"
+  },
+  "Gmail accounts guide": {
+    "Gmail accounts guide": "Gmail 账户指南"
+  },
+  "Gmail MCP guide": {
+    "Gmail MCP guide": "Gmail MCP 指南"
+  }
+}
