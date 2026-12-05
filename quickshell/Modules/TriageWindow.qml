@@ -641,11 +641,8 @@ FloatingWindow {
 
     Shortcut {
         sequence: "Escape"
+        enabled: window.visible && !attachmentPreviewOverlay.open && !settingsModal.visible && !saveAttachmentPicker.visible && !replyFilePicker.visible
         onActivated: {
-            if (attachmentPreviewOverlay.open) {
-                attachmentPreviewOverlay.dismiss();
-                return;
-            }
             // The label picker owns Escape while it is open.
             if (labelPicker.visible) {
                 labelPicker.cancel();

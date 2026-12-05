@@ -176,6 +176,7 @@ FloatingWindow {
 
     Shortcut {
         sequence: "Escape"
+        enabled: picker.visible
         onActivated: picker.visible = false
     }
 

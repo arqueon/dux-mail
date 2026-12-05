@@ -57,6 +57,7 @@ FloatingWindow {
 
     Shortcut {
         sequence: "Escape"
+        enabled: modal.visible
         onActivated: modal.visible = false
     }
 

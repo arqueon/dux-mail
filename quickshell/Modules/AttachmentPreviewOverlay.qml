@@ -863,5 +863,16 @@ FocusScope {
                 onClicked: overlay.rotateBy(90)
             }
         }
+
+        Shortcut {
+            sequence: "Escape"
+            enabled: overlay.open
+            onActivated: {
+                if (overlay.findOpen)
+                    overlay.closeFind();
+                else
+                    overlay.dismiss();
+            }
+        }
     }
 }
