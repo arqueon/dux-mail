@@ -2,6 +2,12 @@
 
 All notable changes to **Dux Mail** (`dux-mail`, formerly **DankMail** — `dmail` daemon, `dmail mcp` server, Quickshell UI, and the **Dux Mail** `dankmailUnread` Dux Shell companion) are documented in this file.
 
+## [0.8.1] - 2026-12-05
+
+### Fixed — Attachment Preview Layout & Long Slide Decks
+- **Narrow-pane table overflow (`PreviewDocument.qml`, `PreviewSlides.qml`):** Clipped embedded tables inside their rounded container and added automatic horizontal scrolling (`Flickable`, themed horizontal `ScrollBar`, and touchpad / horizontal wheel / `Shift+wheel` support) when column widths exceed the pane width, while keeping 2–3 column tables and Large View flush with no scrollbar. Unified column counting across headers and rows and raised the minimum legible column width to `80 px` (also clamped nested list width in narrow panes).
+- **Full-canvas slide images & long PPTX/ODP decks (`PreviewSlides.qml`, `core/internal/previewdoc`):** Single-image slides now fill the full slide canvas (`PreserveAspectFit`, centered) instead of being capped at `640 × 380 px`; mixed text+image slides expand up to `1120 px` wide and `85%` of viewport height. Raised the embedded image extraction limit for presentations (`maxSlideImgs`) to `200` so long image-based decks do not render blank after slide 32.
+
 ## [0.8.0] - 2026-12-05
 
 ### Added — Embedded Rich Attachment Previewer (Side Pane & Large View)
