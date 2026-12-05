@@ -2448,6 +2448,8 @@ func (s *Server) forwardThreadFederated(ctx context.Context, args map[string]any
 	return s.finishGmailOutbound(ctx, cli, agentAcct, resolvedEP, msg, err)
 }
 
+var errElicitationUnsupported = errors.New("client does not support interactive elicitation")
+
 type gmailResumeFormatOpts struct {
 	MaxBodyChars int
 	OnlyLatest   bool
@@ -2474,6 +2476,10 @@ func (s *Server) handleGmailPreStepError(
 	}
 	rawRes, denied, rerr := s.resumeInteractiveRaw(ctx, cli, acct, resolvedEP, ireq)
 	if rerr != nil {
+		if errors.Is(rerr, errElicitationUnsupported) {
+			s.clientElicitation.Store(false)
+			return s.registerPendingGmailApproval(acct, resolvedEP, ireq, gmailResumeFormatOpts{}), true, nil
+		}
 		return nil, true, rerr
 	}
 	if denied {
@@ -2626,6 +2632,10 @@ func (s *Server) proxyInteractiveElicitation(
 ) (map[string]any, error) {
 	res, denied, err := s.resumeInteractiveRaw(ctx, cli, acct, resolvedEP, ireq)
 	if err != nil {
+		if errors.Is(err, errElicitationUnsupported) {
+			s.clientElicitation.Store(false)
+			return s.registerPendingGmailApproval(acct, resolvedEP, ireq, opts), nil
+		}
 		return nil, err
 	}
 	if denied {
@@ -2662,6 +2672,9 @@ func (s *Server) resumeInteractiveRaw(
 			return nil, false, fmt.Errorf("MCP elicitation/create failed: %w", err)
 		}
 		if resp.Error != nil {
+			if round == 0 && (resp.Error.Code == errCodeMethodNotFound || resp.Error.Code == errCodeInvalidParams) {
+				return nil, false, fmt.Errorf("%w (%d): %s", errElicitationUnsupported, resp.Error.Code, resp.Error.Message)
+			}
 			return nil, false, fmt.Errorf("MCP elicitation rejected (%d): %s", resp.Error.Code, resp.Error.Message)
 		}
 

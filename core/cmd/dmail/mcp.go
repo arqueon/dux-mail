@@ -34,6 +34,7 @@ func mcpCmd() *cobra.Command {
 		socketFlag       string
 		noAuto           bool
 		noDaemon         bool
+		noElicitation    bool
 		gmailBackendFlag string
 		gmailEndpoint    string
 	)
@@ -51,6 +52,7 @@ func mcpCmd() *cobra.Command {
 		defaultEndpoint = "auto"
 	}
 	defaultNoDaemon := envBoolDefault("DMAIL_MCP_NO_DAEMON", false)
+	defaultNoElicitation := envBoolDefault("DMAIL_MCP_NO_ELICITATION", false)
 
 	cmd := &cobra.Command{
 		Use:   "mcp",
@@ -110,12 +112,13 @@ func mcpCmd() *cobra.Command {
 			}
 
 			srv := mcp.NewServer(mcp.Options{
-				Invoker:       invoker,
-				Mode:          mode,
-				Version:       Version,
-				GmailBackend:  backend,
-				GmailEndpoint: epClean,
-				GmailGateway:  gateway,
+				Invoker:            invoker,
+				Mode:               mode,
+				Version:            Version,
+				GmailBackend:       backend,
+				GmailEndpoint:      epClean,
+				GmailGateway:       gateway,
+				DisableElicitation: noElicitation,
 			})
 			return srv.Serve(ctx, os.Stdin, os.Stdout)
 		},
@@ -125,6 +128,7 @@ func mcpCmd() *cobra.Command {
 	cmd.Flags().StringVar(&socketFlag, "socket", "", "override daemon unix socket path")
 	cmd.Flags().BoolVar(&noAuto, "no-autostart", false, "do not auto-start the dmail daemon when offline")
 	cmd.Flags().BoolVar(&noDaemon, "no-daemon", defaultNoDaemon, "run standalone using only official Gmail MCP without connecting to the local daemon")
+	cmd.Flags().BoolVar(&noElicitation, "no-elicitation", defaultNoElicitation, "disable interactive MCP elicitation/create and always use the two-step confirm_gmail_action flow")
 	cmd.Flags().StringVar(&gmailBackendFlag, "gmail-backend", defaultBackend, "Gmail MCP backend policy: official|auto|legacy")
 	cmd.Flags().StringVar(&gmailEndpoint, "gmail-endpoint", defaultEndpoint, "Google Workspace Gmail MCP endpoint: auto|v1|v1self")
 

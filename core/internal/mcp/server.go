@@ -383,8 +383,9 @@ type Server struct {
 	pendingApprovalsMu sync.Mutex
 	pendingApprovals   map[string]pendingGmailApproval
 
-	clientElicitation atomic.Bool
-	clientReqSeq      atomic.Int64
+	clientElicitation  atomic.Bool
+	disableElicitation bool
+	clientReqSeq       atomic.Int64
 	writeMu           sync.Mutex
 	outWriter         io.Writer
 	pendingClientMu   sync.Mutex
@@ -393,12 +394,13 @@ type Server struct {
 
 // Options configures a Server.
 type Options struct {
-	Invoker       IPCInvoker
-	Mode          Mode
-	Version       string
-	GmailBackend  GmailBackend
-	GmailEndpoint string
-	GmailGateway  *gmailmcp.Gateway
+	Invoker            IPCInvoker
+	Mode               Mode
+	Version            string
+	GmailBackend       GmailBackend
+	GmailEndpoint      string
+	GmailGateway       *gmailmcp.Gateway
+	DisableElicitation bool
 }
 
 // NewServer constructs an MCP Server with the tool catalog filtered by Mode.
@@ -423,9 +425,10 @@ func NewServer(opts Options) *Server {
 		invoker:           opts.Invoker,
 		mode:              mode,
 		version:           ver,
-		gmailBackend:      backend,
-		gmailEndpoint:     strings.TrimSpace(opts.GmailEndpoint),
-		gmailGateway:      opts.GmailGateway,
+		gmailBackend:       backend,
+		gmailEndpoint:      strings.TrimSpace(opts.GmailEndpoint),
+		gmailGateway:       opts.GmailGateway,
+		disableElicitation: opts.DisableElicitation,
 		byName:            map[string]toolSpec{},
 		cacheTTL:          defaultCacheTTL,
 		now:               time.Now,
@@ -677,6 +680,30 @@ func negotiateProtocolVersion(clientVersion string) string {
 	}
 }
 
+// supportsFormElicitation reports whether the client's initialize
+// capabilities.elicitation payload advertises form-mode elicitation.
+// Per MCP 2025-06-18 an empty object `{}` defaults to form elicitation;
+// per MCP 2025-11-25 an explicit `{"url": {}}` without `"form"` is URL-only.
+func supportsFormElicitation(raw json.RawMessage) bool {
+	el := bytes.TrimSpace(raw)
+	if len(el) == 0 || bytes.Equal(el, []byte("null")) {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(el, &obj); err != nil {
+		return false
+	}
+	if len(obj) == 0 {
+		return true
+	}
+	formRaw, ok := obj["form"]
+	if !ok {
+		return false
+	}
+	trimmed := bytes.TrimSpace(formRaw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte("false"))
+}
+
 func (s *Server) handleRequest(ctx context.Context, req rpcInbound) rpcResponse {
 	if req.Method == "" {
 		return rpcResponse{
@@ -694,7 +721,7 @@ func (s *Server) handleRequest(ctx context.Context, req rpcInbound) rpcResponse 
 			} `json:"capabilities"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
-		if el := bytes.TrimSpace(p.Capabilities.Elicitation); len(el) > 0 && string(el) != "null" {
+		if !s.disableElicitation && supportsFormElicitation(p.Capabilities.Elicitation) {
 			s.clientElicitation.Store(true)
 		}
 		proto := negotiateProtocolVersion(p.ProtocolVersion)

@@ -957,3 +957,112 @@ func TestGmailMCPPaginationAcrossOmittedPagesAndAggregation(t *testing.T) {
 		t.Fatalf("expected aggregated omittedCount=7 (5+2), got %s", txt)
 	}
 }
+
+func TestSupportsFormElicitation(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{"", false},
+		{"null", false},
+		{"false", false},
+		{"{}", true},
+		{`{"form":{}}`, true},
+		{`{"form":{},"url":{}}`, true},
+		{`{"url":{}}`, false},
+		{`{"form":null,"url":{}}`, false},
+		{`{"form":false}`, false},
+	}
+	for _, tc := range cases {
+		if got := supportsFormElicitation(json.RawMessage(tc.raw)); got != tc.want {
+			t.Errorf("supportsFormElicitation(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestGmailMCPElicitationDisableAndUnsupportedFallback(t *testing.T) {
+	h := newMockGmailMCPHarness(t)
+	h.requireElicitTool["send_message"] = true
+	gw := h.gateway("ruben@gmail.com")
+
+	runStdio := func(t *testing.T, opts Options, initCap string, onElicit func(reqID string, writeClient func(string))) string {
+		t.Helper()
+		inR, inW := io.Pipe()
+		outR, outW := io.Pipe()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		srv := NewServer(opts)
+		done := make(chan error, 1)
+		go func() { done <- srv.Serve(ctx, inR, outW) }()
+
+		scanner := bufio.NewScanner(outR)
+		writeClient := func(s string) { _, _ = inW.Write([]byte(s + "\n")) }
+
+		writeClient(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":` + initCap + `}}}`)
+		if !scanner.Scan() {
+			t.Fatal("missing initialize response")
+		}
+
+		writeClient(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_email","arguments":{"account":"ruben@gmail.com","to":["bob@example.org"],"subject":"Hi","body":"Hello"}}}`)
+		var finalLine string
+		for scanner.Scan() {
+			line := scanner.Text()
+			var msg map[string]any
+			_ = json.Unmarshal([]byte(line), &msg)
+			if msg["method"] == "elicitation/create" {
+				reqID, _ := json.Marshal(msg["id"])
+				if onElicit == nil {
+					t.Fatalf("unexpected elicitation/create request: %s", line)
+				}
+				onElicit(string(reqID), writeClient)
+				continue
+			}
+			if idFloat, ok := msg["id"].(float64); ok && idFloat == 2 {
+				finalLine = line
+				break
+			}
+		}
+		_ = inW.Close()
+		<-done
+		return finalLine
+	}
+
+	// 1. DisableElicitation ignores capabilities.elicitation:{"form":{}} and falls back to approval_required.
+	line1 := runStdio(t, Options{
+		Mode:               ModeFull,
+		GmailBackend:       GmailBackendOfficial,
+		GmailGateway:       gw,
+		DisableElicitation: true,
+	}, `{"form":{}}`, nil)
+	if !strings.Contains(line1, `"status\":\"approval_required\"`) {
+		t.Fatalf("expected approval_required with DisableElicitation=true, got %s", line1)
+	}
+
+	// 2. URL-only elicitation capability does not trigger form elicitation.
+	line2 := runStdio(t, Options{
+		Mode:         ModeFull,
+		GmailBackend: GmailBackendOfficial,
+		GmailGateway: gw,
+	}, `{"url":{}}`, nil)
+	if !strings.Contains(line2, `"status\":\"approval_required\"`) {
+		t.Fatalf("expected approval_required for URL-only elicitation client, got %s", line2)
+	}
+
+	// 3. Client advertising form elicitation that returns -32601 falls back cleanly to approval_required.
+	elicitCalls := 0
+	line3 := runStdio(t, Options{
+		Mode:         ModeFull,
+		GmailBackend: GmailBackendOfficial,
+		GmailGateway: gw,
+	}, `{"form":{}}`, func(reqID string, writeClient func(string)) {
+		elicitCalls++
+		writeClient(`{"jsonrpc":"2.0","id":` + reqID + `,"error":{"code":-32601,"message":"method not found"}}`)
+	})
+	if elicitCalls != 1 {
+		t.Fatalf("expected 1 elicitation/create attempt before fallback, got %d", elicitCalls)
+	}
+	if !strings.Contains(line3, `"status\":\"approval_required\"`) {
+		t.Fatalf("expected fallback to approval_required after -32601, got %s", line3)
+	}
+}
