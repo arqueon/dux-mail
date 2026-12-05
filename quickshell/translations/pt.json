@@ -417,5 +417,31 @@
     "License & credits": "Licença e créditos",
     "Dux Mail is free software licensed under GPL-3.0-or-later. Parts of the Quickshell UI and widgets are adapted from Dux Calendar (MIT License, Avenge Media LLC). Bundled fonts keep their respective licenses (Inter and Fira Code Nerd Font: OFL; Material Symbols: Apache-2.0).": "Dux Mail é software livre licenciado sob a GPL-3.0-or-later. Partes da interface Quickshell e dos widgets são adaptadas do Dux Calendar (licença MIT, Avenge Media LLC). As fontes incluídas mantêm suas respectivas licenças (Inter e Fira Code Nerd Font: OFL; Material Symbols: Apache-2.0).",
     "View GPL-3.0 license": "Ver licença GPL-3.0"
+  },
+  "attachment preview": {
+    "%1 of %2": "%1 de %2",
+    "Binary file": "Arquivo binário",
+    "Close preview": "Fechar pré-visualização",
+    "Could not preview this file": "Não foi possível pré-visualizar este arquivo",
+    "Find in preview": "Buscar na pré-visualização",
+    "Lines %1–%2 of %3": "Linhas %1–%2 de %3",
+    "Loading preview…": "Carregando pré-visualização…",
+    "Media preview requires Qt Multimedia support": "A pré-visualização de mídia requer suporte ao Qt Multimedia",
+    "Next attachment": "Próximo anexo",
+    "No built-in preview for this file type": "Não há pré-visualização integrada para este tipo de arquivo",
+    "No matches": "Nenhuma correspondência",
+    "Open in large view": "Abrir em visualização ampliada",
+    "Open with app": "Abrir com aplicativo",
+    "PDF preview requires Qt PDF support": "A pré-visualização de PDF requer suporte ao Qt PDF",
+    "Page %1": "Página %1",
+    "Part %1 of %2": "Parte %1 de %2",
+    "Previous attachment": "Anexo anterior",
+    "Rows %1–%2 of %3 · %4 columns": "Linhas %1–%2 de %3 · %4 colunas",
+    "Save as…": "Salvar como…",
+    "Show rendered view": "Mostrar visualização renderizada",
+    "Show source": "Mostrar código-fonte",
+    "Slide %1 of %2": "Slide %1 de %2",
+    "Speaker notes": "Notas do apresentador",
+    "Toggle outline": "Mostrar ou ocultar sumário"
   }
 }

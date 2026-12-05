@@ -10,6 +10,7 @@ import "../Common/BodyFormatter.js" as BodyFormatter
 import "../Common/Labels.js" as Labels
 import "../Common/Selection.js" as Selection
 import "../Common/Senders.js" as Senders
+import "../Common/PreviewView.js" as PreviewView
 
 // Main triage window: unified thread list (left) + plain-text preview
 // (right). Everything here is a view over the daemon: actions enqueue
@@ -43,6 +44,17 @@ FloatingWindow {
     property string operationError: ""
     property string copiedNotice: ""
     property double _lastLinkOpenMs: 0
+
+    property var previewAttachment: null
+    property int previewAttachmentIndex: -1
+    property string previewAttachmentPath: ""
+    property string previewAttachmentMime: ""
+    property bool previewAttachmentFetching: false
+    property string previewAttachmentError: ""
+    property int previewAttachmentReqId: 0
+    property real attachmentPaneWidth: 420
+
+    readonly property bool attachmentPreviewActive: previewAttachment !== null && DankMailService.currentThread !== null && DankMailService.filterLabel !== "DRAFTS"
 
     Timer {
         id: copiedNoticeTimer
@@ -129,6 +141,7 @@ FloatingWindow {
     function selectThread(t) {
         selectedThreadId = t.id;
         selectedMessageIndex = -1;
+        closeAttachmentPreview();
         DankMailService.currentDraft = null;
         replyArea.reset();
         forwardArea.reset();
@@ -415,6 +428,96 @@ FloatingWindow {
         return threadAttachments();
     }
 
+    function closeAttachmentPreview() {
+        previewAttachmentReqId++;
+        if (attachmentPreviewOverlay.open)
+            attachmentPreviewOverlay.dismiss();
+        previewAttachment = null;
+        previewAttachmentIndex = -1;
+        previewAttachmentPath = "";
+        previewAttachmentMime = "";
+        previewAttachmentFetching = false;
+        previewAttachmentError = "";
+    }
+
+    function attachmentKey(att) {
+        if (!att)
+            return "";
+        return (att.attachmentId || "") + "|" + (att.filename || "") + "|" + (att.size || 0);
+    }
+
+    function openAttachmentExternal(att, doneCb) {
+        const t = DankMailService.currentThread;
+        if (!t || !att) {
+            if (doneCb)
+                doneCb();
+            return;
+        }
+        DankMailService.openAttachment(t.id, att, resp => {
+            if (doneCb)
+                doneCb();
+            if (resp && resp.error) {
+                const errStr = String(resp.error);
+                if (errStr.indexOf("does not support direct attachment download") !== -1)
+                    DankMailService.openWeb(t.id);
+                else if (errStr.indexOf("has no payload") !== -1 || errStr.indexOf("not found on message") !== -1)
+                    window.operationError = I18n.tr("Cannot open %1: this attachment has no content in the message (0 bytes).", "attachments").arg(att.filename || "");
+                else
+                    window.operationError = I18n.tr("Could not open attachment %1: %2", "attachments").arg(att.filename || "").arg(errStr);
+            }
+        });
+    }
+
+    function openAttachmentPreview(att, idx) {
+        const t = DankMailService.currentThread;
+        if (!t || !att)
+            return;
+        const missing = att.size === 0 && (!att.attachmentId || att.attachmentId === "");
+        if (missing) {
+            window.operationError = I18n.tr("Cannot open %1: this attachment has no content in the message (0 bytes).", "attachments").arg(att.filename || "");
+            return;
+        }
+        const kind = PreviewView.kindFor(att.mimeType || "", att.filename || "");
+        if (kind === "") {
+            openAttachmentExternal(att);
+            return;
+        }
+        const reqId = ++previewAttachmentReqId;
+        previewAttachment = att;
+        previewAttachmentIndex = idx;
+        previewAttachmentPath = "";
+        previewAttachmentMime = att.mimeType || "";
+        previewAttachmentError = "";
+        previewAttachmentFetching = true;
+
+        DankMailService.fetchAttachment(t.id, att, resp => {
+            if (reqId !== window.previewAttachmentReqId)
+                return;
+            window.previewAttachmentFetching = false;
+            if (!resp || resp.error || !resp.result || !resp.result.path) {
+                const errStr = resp && resp.error ? String(resp.error) : I18n.tr("Could not preview this file", "attachment preview");
+                if (errStr.indexOf("does not support direct attachment download") !== -1) {
+                    window.closeAttachmentPreview();
+                    DankMailService.openWeb(t.id);
+                    return;
+                }
+                window.previewAttachmentError = errStr;
+                return;
+            }
+            window.previewAttachmentMime = resp.result.mimeType || att.mimeType || "";
+            window.previewAttachmentPath = resp.result.path;
+        });
+    }
+
+    function stepAttachmentPreview(delta) {
+        const list = previewAttachments();
+        if (list.length <= 1)
+            return;
+        const cur = previewAttachmentIndex >= 0 ? previewAttachmentIndex : 0;
+        const nextIdx = (cur + delta + list.length) % list.length;
+        openAttachmentPreview(list[nextIdx], nextIdx);
+    }
+
     function timeLabel(iso) {
         const d = new Date(iso);
         const now = new Date();
@@ -446,6 +549,7 @@ FloatingWindow {
             DankMailService.filterLabel = "";
         selectedThreadId = threadId;
         selectedMessageIndex = -1;
+        closeAttachmentPreview();
         DankMailService.currentDraft = null;
         replyArea.reset();
         forwardArea.reset();
@@ -538,9 +642,17 @@ FloatingWindow {
     Shortcut {
         sequence: "Escape"
         onActivated: {
+            if (attachmentPreviewOverlay.open) {
+                attachmentPreviewOverlay.dismiss();
+                return;
+            }
             // The label picker owns Escape while it is open.
             if (labelPicker.visible) {
                 labelPicker.cancel();
+                return;
+            }
+            if (window.attachmentPreviewActive) {
+                window.closeAttachmentPreview();
                 return;
             }
             // First Escape clears an active search; the second hides.
@@ -551,17 +663,28 @@ FloatingWindow {
         }
     }
 
+    Shortcut {
+        sequence: "F4"
+        enabled: window.visible && window.attachmentPreviewActive && window.previewAttachmentPath !== ""
+        onActivated: {
+            if (attachmentPreviewOverlay.open)
+                attachmentPreviewOverlay.dismiss();
+            else
+                attachmentPreviewOverlay.present();
+        }
+    }
+
     // Plain-letter shortcuts never fire while a text field has focus (text
     // fields claim the override for printable keys).
     Shortcut {
         sequence: "L"
-        enabled: window.visible && DankMailService.labelsAvailable && !labelPicker.visible
+        enabled: window.visible && DankMailService.labelsAvailable && !labelPicker.visible && !attachmentPreviewOverlay.open
         onActivated: window.openLabelPicker()
     }
 
     Shortcut {
         sequence: "I"
-        enabled: window.visible && !labelPicker.visible
+        enabled: window.visible && !labelPicker.visible && !attachmentPreviewOverlay.open
         onActivated: window.moveSelectionToInbox()
     }
 
@@ -2575,14 +2698,16 @@ FloatingWindow {
                                 delegate: StyledRect {
                                     id: attachChip
                                     required property var modelData
+                                    required property int index
                                     property bool opening: false
                                     readonly property bool missingPayload: attachChip.modelData.size === 0 && (!attachChip.modelData.attachmentId || attachChip.modelData.attachmentId === "")
+                                    readonly property bool activePreview: window.attachmentPreviewActive && window.attachmentKey(window.previewAttachment) === window.attachmentKey(attachChip.modelData)
                                     width: attachRow.implicitWidth + Theme.spacingM * 2
                                     height: 30
                                     radius: 15
-                                    color: Theme.surfaceContainerHigh
+                                    color: activePreview ? Theme.primaryContainer : Theme.surfaceContainerHigh
                                     border.width: 1
-                                    border.color: missingPayload ? Theme.warning : Theme.outlineMedium
+                                    border.color: missingPayload ? Theme.warning : (activePreview ? Theme.primary : Theme.outlineMedium)
 
                                     RowLayout {
                                         id: attachRow
@@ -2601,11 +2726,12 @@ FloatingWindow {
                                                 DankIcon {
                                                     name: attachChip.opening ? "progress_activity" : (attachChip.missingPayload ? "warning" : (attachChip.modelData.mimeType && attachChip.modelData.mimeType.startsWith("image/") ? "image" : "description"))
                                                     size: Theme.iconSizeSmall
-                                                    color: attachChip.missingPayload ? Theme.warning : Theme.primary
+                                                    color: attachChip.missingPayload ? Theme.warning : (attachChip.activePreview ? Theme.onPrimaryContainer : Theme.primary)
                                                 }
 
                                                 StyledText {
                                                     text: attachChip.modelData.filename + (attachChip.missingPayload ? "  ·  " + I18n.tr("empty (0 B)", "attachments") : (window.formatSize(attachChip.modelData.size) !== "" ? "  ·  " + window.formatSize(attachChip.modelData.size) : ""))
+                                                    color: attachChip.activePreview ? Theme.onPrimaryContainer : Theme.surfaceText
                                                     font.pixelSize: Theme.fontSizeSmall
                                                     maximumLineCount: 1
                                                 }
@@ -2616,35 +2742,43 @@ FloatingWindow {
                                                 stateColor: Theme.primary
                                                 cornerRadius: 12
                                                 onClicked: {
-                                                    const t = DankMailService.currentThread;
-                                                    if (!t)
+                                                    if (attachChip.activePreview) {
+                                                        window.closeAttachmentPreview();
                                                         return;
-                                                    attachChip.opening = true;
-                                                    DankMailService.openAttachment(t.id, attachChip.modelData, resp => {
-                                                        attachChip.opening = false;
-                                                        if (resp && resp.error) {
-                                                            const errStr = String(resp.error);
-                                                            if (errStr.indexOf("does not support direct attachment download") !== -1)
-                                                                DankMailService.openWeb(t.id);
-                                                            else if (errStr.indexOf("has no payload") !== -1 || errStr.indexOf("not found on message") !== -1)
-                                                                window.operationError = I18n.tr("Cannot open %1: this attachment has no content in the message (0 bytes).", "attachments").arg(attachChip.modelData.filename || "");
-                                                            else
-                                                                window.operationError = I18n.tr("Could not open attachment %1: %2", "attachments").arg(attachChip.modelData.filename || "").arg(errStr);
-                                                        }
-                                                    });
+                                                    }
+                                                    window.openAttachmentPreview(attachChip.modelData, attachChip.index);
                                                 }
                                             }
                                         }
 
                                         DankActionButton {
+                                            id: chipOpenExtBtn
+                                            buttonSize: 22
+                                            iconSize: 14
+                                            iconName: "open_in_new"
+                                            iconColor: attachChip.activePreview ? Theme.onPrimaryContainer : Theme.surfaceTextMedium
+                                            onClicked: {
+                                                attachChip.opening = true;
+                                                window.openAttachmentExternal(attachChip.modelData, () => {
+                                                    attachChip.opening = false;
+                                                });
+                                            }
+                                            onEntered: windowTooltip.show(chipOpenExtBtn, I18n.tr("Open with app", "attachment preview"), "bottom")
+                                            onExited: windowTooltip.hide(chipOpenExtBtn)
+                                        }
+
+                                        DankActionButton {
+                                            id: chipDownloadBtn
                                             buttonSize: 22
                                             iconSize: 14
                                             iconName: "download"
-                                            iconColor: Theme.surfaceTextMedium
+                                            iconColor: attachChip.activePreview ? Theme.onPrimaryContainer : Theme.surfaceTextMedium
                                             onClicked: {
                                                 saveAttachmentPicker.pendingAttachment = attachChip.modelData;
                                                 saveAttachmentPicker.openFolder();
                                             }
+                                            onEntered: windowTooltip.show(chipDownloadBtn, I18n.tr("Save as…", "attachment preview"), "bottom")
+                                            onExited: windowTooltip.hide(chipDownloadBtn)
                                         }
                                     }
                                 }
@@ -4130,6 +4264,70 @@ FloatingWindow {
                     }
                 }
             }
+
+            // Resizable divider for the embedded attachment preview side pane.
+            Item {
+                visible: window.attachmentPreviewActive
+                Layout.preferredWidth: visible ? 6 : 0
+                Layout.fillHeight: true
+
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: splitDrag.containsMouse || splitDrag.pressed ? 2 : 1
+                    color: splitDrag.containsMouse || splitDrag.pressed ? Theme.primary : Theme.outlineLight
+                }
+
+                MouseArea {
+                    id: splitDrag
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.SplitHCursor
+                    property real startGlobalX: 0
+                    property real startWidth: 420
+                    onPressed: mouse => {
+                        const pt = mapToItem(window.contentItem, mouse.x, mouse.y);
+                        startGlobalX = pt.x;
+                        startWidth = window.attachmentPaneWidth;
+                    }
+                    onPositionChanged: mouse => {
+                        if (!pressed)
+                            return;
+                        const pt = mapToItem(window.contentItem, mouse.x, mouse.y);
+                        const dx = startGlobalX - pt.x;
+                        const maxW = Math.max(320, window.width * 0.62);
+                        window.attachmentPaneWidth = Math.max(280, Math.min(maxW, startWidth + dx));
+                    }
+                }
+            }
+
+            AttachmentPreviewPane {
+                id: attachmentPreviewPane
+
+                visible: window.attachmentPreviewActive
+                Layout.preferredWidth: visible ? Math.min(window.attachmentPaneWidth, Math.max(280, window.width * 0.62)) : 0
+                Layout.fillHeight: true
+                attachment: window.previewAttachment
+                cachedPath: window.previewAttachmentPath
+                resolvedMime: window.previewAttachmentMime
+                fetching: window.previewAttachmentFetching
+                fetchError: window.previewAttachmentError
+                largeViewOpen: attachmentPreviewOverlay.open
+                attachmentIndex: window.previewAttachmentIndex
+                attachmentCount: window.previewAttachments().length
+                tooltipHost: windowTooltip
+                onExpandRequested: attachmentPreviewOverlay.present()
+                onOpenExternalRequested: window.openAttachmentExternal(window.previewAttachment)
+                onSaveRequested: {
+                    if (!window.previewAttachment)
+                        return;
+                    saveAttachmentPicker.pendingAttachment = window.previewAttachment;
+                    saveAttachmentPicker.openFolder();
+                }
+                onStepAttachmentRequested: delta => window.stepAttachmentPreview(delta)
+                onCloseRequested: window.closeAttachmentPreview()
+            }
         }
     }
 
@@ -4204,6 +4402,26 @@ FloatingWindow {
     LabelPicker {
         id: labelPicker
         anchors.fill: parent
+    }
+
+    AttachmentPreviewOverlay {
+        id: attachmentPreviewOverlay
+
+        anchors.fill: parent
+        attachment: window.previewAttachment
+        cachedPath: window.previewAttachmentPath
+        resolvedMime: window.previewAttachmentMime
+        attachmentIndex: window.previewAttachmentIndex
+        attachmentCount: window.previewAttachments().length
+        tooltipHost: windowTooltip
+        onOpenExternalRequested: window.openAttachmentExternal(window.previewAttachment)
+        onSaveRequested: {
+            if (!window.previewAttachment)
+                return;
+            saveAttachmentPicker.pendingAttachment = window.previewAttachment;
+            saveAttachmentPicker.openFolder();
+        }
+        onStepAttachmentRequested: delta => window.stepAttachmentPreview(delta)
     }
 
     DankTooltip {

@@ -980,6 +980,41 @@ Singleton {
         _op("ops.unsnooze", ids);
     }
 
+    function fetchAttachment(threadId, att, callback) {
+        sendRequest("attachments.fetch", {
+            "threadId": threadId,
+            "messageId": (att && att.messageId) ? att.messageId : "",
+            "attachmentId": (att && att.attachmentId) ? att.attachmentId : "",
+            "filename": (att && att.filename) ? att.filename : "",
+            "path": (att && att.path) ? att.path : ""
+        }, resp => {
+            if (callback)
+                callback(resp);
+        });
+    }
+
+    function previewAttachmentText(path, lineOffset, lineLimit, maxBytes, callback) {
+        sendRequest("attachments.previewText", {
+            "path": path || "",
+            "lineOffset": lineOffset || 0,
+            "lineLimit": lineLimit || 500,
+            "maxBytes": maxBytes || 262144
+        }, resp => {
+            if (callback)
+                callback(resp);
+        });
+    }
+
+    function previewAttachmentRich(path, opts, callback) {
+        const params = Object.assign({
+            "path": path || ""
+        }, opts || {});
+        sendRequest("attachments.previewRich", params, resp => {
+            if (callback)
+                callback(resp);
+        });
+    }
+
     function openAttachment(threadId, att, callback) {
         sendRequest("attachments.open", {
             "threadId": threadId,

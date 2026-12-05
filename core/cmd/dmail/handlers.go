@@ -27,6 +27,7 @@ import (
 	"github.com/arqueon/dux-mail/core/internal/ipc"
 	"github.com/arqueon/dux-mail/core/internal/mailmime"
 	"github.com/arqueon/dux-mail/core/internal/paths"
+	"github.com/arqueon/dux-mail/core/internal/previewdoc"
 	"github.com/arqueon/dux-mail/core/internal/provider"
 	"github.com/arqueon/dux-mail/core/internal/provider/gmail"
 	dsync "github.com/arqueon/dux-mail/core/internal/sync"
@@ -471,6 +472,35 @@ func (d *daemon) registerIPC(srv *ipc.Server) {
 			return nil, err
 		}
 		return map[string]any{"path": outPath}, nil
+	})
+
+	srv.Register("attachments.previewText", func(ctx context.Context, p map[string]any) (any, error) {
+		targetPath, err := d.resolvePreviewPath(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		lineOffset, _ := intParam(p, "lineOffset")
+		lineLimit, _ := intParam(p, "lineLimit")
+		maxBytes, _ := intParam(p, "maxBytes")
+		return previewdoc.ReadTextPage(targetPath, lineOffset, lineLimit, maxBytes)
+	})
+
+	srv.Register("attachments.previewRich", func(ctx context.Context, p map[string]any) (any, error) {
+		targetPath, err := d.resolvePreviewPath(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		mimeType, _ := p["mime"].(string)
+		sheet, _ := intParam(p, "sheet")
+		page, _ := intParam(p, "page")
+		offset, _ := intParam(p, "offset")
+		limit, _ := intParam(p, "limit")
+		return previewdoc.Inspect(ctx, targetPath, mimeType, previewdoc.Options{
+			Sheet:  sheet,
+			Page:   page,
+			Offset: offset,
+			Limit:  limit,
+		})
 	})
 
 	// ops.forward sends the thread's latest message to new recipients as a
@@ -1248,6 +1278,19 @@ func listDirectory(rawPath string, showHidden bool) (map[string]any, error) {
 		"places":  places,
 		"entries": list,
 	}, nil
+}
+
+func (d *daemon) resolvePreviewPath(ctx context.Context, p map[string]any) (string, error) {
+	if rawPath, _ := p["path"].(string); strings.TrimSpace(rawPath) != "" {
+		if cleanPath, _, ok := readableLocalFile(rawPath); ok {
+			return cleanPath, nil
+		}
+	}
+	cachedPath, _, err := d.ensureAttachmentCached(ctx, p)
+	if err != nil {
+		return "", err
+	}
+	return cachedPath, nil
 }
 
 func (d *daemon) fetchAttachmentDetails(ctx context.Context, p map[string]any) (map[string]any, error) {
