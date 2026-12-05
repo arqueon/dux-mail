@@ -70,8 +70,8 @@ Left click opens the popout, middle click shows or hides the app, and right
 click requests synchronization. Hover over an account dot or action button for its label.
 Click an account dot to filter the popout to that account; click again to show all accounts.
 The badge counts unread Inbox mail even when the popout shows Starred or Drafts.
-English is the source language; the plugin includes Spanish translations
-selected by DMS. The desktop application's language setting is separate.
+English is the source language; the plugin includes Spanish and Simplified
+Chinese (`zh`) translations selected by DMS. The desktop application's language setting is separate.
 
 If the daemon disconnects, the plugin clears its old mail rows and retries
 over `$XDG_RUNTIME_DIR/duxmail.sock`.

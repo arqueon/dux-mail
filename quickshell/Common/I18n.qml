@@ -8,7 +8,7 @@ import qs.Services
 
 // Translation singleton (pattern from dankcalendar, trimmed): source
 // strings are English; ../translations/<lang>.json provides overrides,
-// shaped {"context": {"term": "translation"}}. es and pt ship today.
+// shaped {"context": {"term": "translation"}}. es, pt and zh (Simplified Chinese) ship today.
 // The locale is narrowed to its base language, so pt_BR and pt_PT both
 // load pt.json (its wording is Brazilian Portuguese).
 Singleton {

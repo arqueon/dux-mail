@@ -2,7 +2,7 @@
 // English is the source language and every key below is the English
 // text itself; other languages are overrides, mirroring the Quickshell
 // UI (Common/I18n.qml + translations/<lang>.json, where en.json is empty
-// for the same reason). Spanish and Portuguese ship today. The locale is
+// for the same reason). Spanish, Portuguese, and Simplified Chinese ship today. The locale is
 // resolved once at startup from DMAIL_LANG, then LC_ALL / LC_MESSAGES /
 // LANG, and is narrowed to the base language, so pt_BR and pt_PT both
 // land on the "pt" table (its wording is Brazilian Portuguese).
@@ -133,5 +133,50 @@ var overrides = map[string]map[string]string{
 		"Label %s added to %d thread(s).\n":     "Marcador %s adicionado a %d conversa(s).\n",
 		"Label %s removed from %d thread(s).\n": "Marcador %s removido de %d conversa(s).\n",
 		"Delete label %q of %s? It is removed from every thread and cannot be undone; mail is not deleted. [y/N] ": "Excluir o marcador %q de %s? Ele é removido de todas as conversas e não pode ser desfeito; os e-mails não são apagados. [y/N] ",
+	},
+	"zh": {
+		// daemon: notification action buttons
+		"Mark read":   "标记为已读",
+		"Archive":     "归档",
+		"Trash":       "删除",
+		"Snooze":      "延后",
+		"Open in web": "在网页中打开",
+
+		// daemon: notification texts
+		"Dux Mail: operation failed":                                              "Dux Mail: 操作失败",
+		"Dux Mail: account needs re-authentication":                               "Dux Mail: 账户需要重新认证",
+		"Use the key button in Settings → Accounts, or run: dmail account reauth": "打开“设置 → 账户”并点击钥匙图标按钮，或运行：dmail account reauth",
+		"Snoozed thread woke up":                                                  "已延后的会话已恢复显示",
+
+		// oauth: browser callback page
+		"Authorization denied. You can close this tab.":                      "授权被拒绝。你可以关闭此标签页。",
+		"Account authorized. You can close this tab and return to Dux Mail.": "账户已授权。你可以关闭此标签页并返回 Dux Mail。",
+
+		// cli: account management
+		"Note:":                                               "注意：",
+		"Password (or app password): ":                        "密码（或应用专用密码）：",
+		"Testing the IMAP connection…":                        "正在测试 IMAP 连接…",
+		"Google OAuth client saved.":                          "Google OAuth 客户端已保存。",
+		"Microsoft OAuth client saved.":                       "Microsoft OAuth 客户端已保存。",
+		"Account %s updated (%s).\n":                          "账户 %s 已更新（%s）。\n",
+		"Account %s added (%s).\n":                            "账户 %s 已添加（%s）。\n",
+		"Account %s re-authorized (%s).\n":                    "账户 %s 已重新授权（%s）。\n",
+		"Opening the browser to authorize the account…":       "正在打开浏览器以授权账户…",
+		"Account removed (the remote mailbox is untouched).":  "账户已移除（远程邮箱不受影响）。",
+		"Account re-authenticated.":                           "账户已重新认证。",
+		"Daemon reloaded.":                                    "守护进程已重新加载。",
+		"(Daemon not running; changes apply when it starts.)": "（守护进程未运行；更改将在其启动时生效。）",
+		"Daemon restarted (dmail.service).":                   "守护进程已重启（dmail.service）。",
+		// cli: labels
+		"me":                                    "我",
+		"Cancelled.":                            "已取消。",
+		"[always synced]":                       "[始终同步]",
+		"Label created: %s (%s)\n":              "标签已创建：%s（%s）\n",
+		"Label renamed: %s (%s)\n":              "标签已重命名：%s（%s）\n",
+		"Label recolored: %s (%s)\n":            "标签颜色已更改：%s（%s）\n",
+		"Label deleted: %s (mail untouched).\n": "标签已删除：%s（邮件不受影响）。\n",
+		"Label %s added to %d thread(s).\n":     "标签 %s 已添加到 %d 个会话。\n",
+		"Label %s removed from %d thread(s).\n": "标签 %s 已从 %d 个会话中移除。\n",
+		"Delete label %q of %s? It is removed from every thread and cannot be undone; mail is not deleted. [y/N] ": "删除标签 %q（账户 %s）？它将从所有会话中移除且无法撤销；邮件不会被删除。[y/N] ",
 	},
 }
