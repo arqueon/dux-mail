@@ -2,6 +2,13 @@
 
 All notable changes to **Dux Mail** (`dux-mail`, formerly **DankMail** — `dmail` daemon, `dmail mcp` server, Quickshell UI, and the **Dux Mail** `dankmailUnread` Dux Shell companion) are documented in this file.
 
+## [0.8.2] - 2026-12-05
+
+### Fixed — MCP Elicitation Compatibility (`dmail mcp`)
+- **Explicit two-step approval override (`--no-elicitation` / `DMAIL_MCP_NO_ELICITATION`):** Added `mcp.Options.DisableElicitation`, the `--no-elicitation` CLI flag, and the `DMAIL_MCP_NO_ELICITATION` environment variable so MCP hosts that advertise `capabilities.elicitation` without rendering interactive dialogs can always use the two-step `approval_required` + `confirm_gmail_action` flow.
+- **Strict form-elicitation capability detection (`core/internal/mcp/server.go`):** `supportsFormElicitation` now distinguishes MCP `2025-11-25` URL-only clients (`{"url":{}}`) and explicit `form: null/false` from form-capable hosts (`{}` or `{"form":{}}`), preventing false interactive elicitation attempts.
+- **Automatic fallback on unsupported `elicitation/create` (`core/internal/mcp/gmail_bridge.go`):** If a host returns JSON-RPC `-32601` (method not found) or `-32602` (invalid params) on the first `elicitation/create` round, `dmail mcp` disables interactive elicitation for the session and falls back cleanly to `approval_required` + `confirm_gmail_action` instead of failing the tool call.
+
 ## [0.8.1] - 2026-12-05
 
 ### Fixed — Attachment Preview Layout & Long Slide Decks
