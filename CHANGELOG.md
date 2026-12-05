@@ -2,6 +2,22 @@
 
 All notable changes to **Dux Mail** (`dux-mail`, formerly **DankMail** — `dmail` daemon, `dmail mcp` server, Quickshell UI, and the **Dux Mail** `dankmailUnread` Dux Shell companion) are documented in this file.
 
+## [0.8.0] - 2026-12-05
+
+### Added — Embedded Rich Attachment Previewer (Side Pane & Large View)
+- **Side preview pane & Large View overlay (`AttachmentPreviewPane.qml`, `AttachmentPreviewOverlay.qml`, `TriageWindow.qml`):** Clicking a supported attachment chip opens a resizable right-hand preview pane next to the email reader (with a draggable 6 px splitter) and supports expanding to a full-window Large View (`F4` or expand button). Pressing `Esc` closes the find bar first, then Large View, then the side pane (with modal `Escape` shortcuts scoped to visible windows to avoid Qt shortcut ambiguity).
+- **One-click external open preserved:** Every attachment chip keeps a dedicated `open_in_new` button (launch directly in the default external app from temporary cache without saving to disk) alongside `download` (Save as…), while unsupported formats fall back directly to opening externally.
+- **Zero-dependency Go document & table parser (`core/internal/previewdoc`):** Parses Markdown, HTML (sanitized, blocking scripts/iframes/remote assets), DOCX/ODT/RTF documents, CSV/TSV/XLSX/ODS multi-sheet spreadsheets, PPTX/ODP slides with speaker notes, and paginated plain text/code with strict ZIP/size/block bounds and zero new entries in `core/go.mod`.
+- **Daemon IPC endpoints (`core/cmd/dmail/handlers.go`):** Added `attachments.previewText` and `attachments.previewRich` backed by the `0600` temporary attachment cache (`ensureAttachmentCached`).
+- **Modular QML viewers & optional Qt6 probes:** Added `PreviewView.js`, `PreviewPdf`, `PreviewMedia`, `PreviewText`, `PreviewHighlighter`, `PreviewDocument`, `PreviewTable`, `PreviewSlides`, and runtime capability probes (`PdfService`/`PdfProbe`, `MediaService`/`MediaProbe`, `SyntaxService`/`SyntaxProbe`) so `QtQuick.Pdf`, `QtMultimedia`, and `org.kde.syntaxhighlighting` unlock PDF outline/search, audio/video playback, and code highlighting when installed while degrading cleanly when absent.
+- **Translations & documentation:** Added full English source strings and `es`/`pt` translations for all 24 attachment-preview UI keys, updated `README.md` with full format/shortcut/dependency documentation, and listed optional Qt6 preview packages in AUR `optdepends`.
+
+## [0.7.3] - 2026-12-01
+
+### Added — GUI Client 2 (Gmail MCP) Setup & Default `mailto:` Handler
+- **In-app Client 2 setup (`Settings → AI / MCP`):** Import `client_secret_*.json` (browse or drag-and-drop) or paste Client ID/Secret, authorize Gmail accounts in the browser, disconnect MCP tokens without affecting desktop mail, and test `gmailmcp.googleapis.com` connectivity via new daemon IPC endpoints (`mcp.auth.setup`, `mcp.auth.start`, `mcp.auth.complete`, `mcp.auth.test`, `mcp.auth.logout`).
+- **Default mail app & RFC 6068 `mailto:` support:** Declared `MimeType=x-scheme-handler/mailto;` and `Exec=dmail show %u` in `org.arqueon.duxmail.desktop`, added RFC 6068 `mailto:` parsing to pre-fill `ComposeModal` (preserving `+` subaddresses), and added one-click default mail toggles (`Settings → General`, `dmail default-mail [status|set]`, `make set-default-mail`).
+
 ## [0.7.2] - 2026-12-01
 
 ### Added — In-App & Plugin Onboarding (`dmail`, Dependencies, Accounts vs. Gmail MCP)

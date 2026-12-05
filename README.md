@@ -1,7 +1,7 @@
 # 📬 Dux Mail
 
 > **Triage your inbox, preserve your focus — for humans and AI agents alike.**  
-> A lightning-fast, keyboard-driven mail triage controller for Linux: unified multi-account inbox, local-first SQLite cache, distraction-free Markdown distiller, rich Markdown & HTML composition, and a built-in **Model Context Protocol (`dmail mcp`)** server. Ships as a **standalone desktop app** (`dmail` Go daemon + Quickshell UI) **and** an optional **Dux Shell / DankMaterialShell** bar plugin — powered by the same `dmail` daemon.
+> A lightning-fast, keyboard-driven mail triage controller for Linux: unified multi-account inbox, local-first SQLite cache, distraction-free Markdown distiller, embedded rich attachment previewer, rich Markdown & HTML composition, and a built-in **Model Context Protocol (`dmail mcp`)** server. Ships as a **standalone desktop app** (`dmail` Go daemon + Quickshell UI) **and** an optional **Dux Shell / DankMaterialShell** bar plugin — powered by the same `dmail` daemon.
 
 <p align="center">
   <img src="assets/desktop-screenshot.png" alt="Dux Mail triage window" width="820" style="border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.15);">
@@ -51,8 +51,40 @@ Modern email clients distract you with tracking pixels, remote scripts, and heav
 
 ### 🛡️ Distraction-Free Triage & Safety Net
 *   **40-Second Undo Banner:** Destructive triage actions (Archive, Trash, Snooze, Spam) hold a 40-second undo window before flushing.
-*   **Silent & Interactive Attachments:** Open or save attachments natively from the UI (`~/.cache/duxmail/attachments/`, `0600`), or fetch attachment metadata and UTF-8 text previews silently from agents via `attachments.fetch`.
+*   **Built-In Rich Attachment Previewer:** Inspect PDFs, images, audio/video, Office documents, spreadsheets, slides, Markdown/HTML, and syntax-highlighted code right beside the email reader or in a full-window Large View — while still letting you open any attachment directly in an external app (`open_in_new`) or save it to disk (`download`) in one click.
+*   **Silent & Interactive Attachments:** Attachments fetch into a private temporary cache (`~/.cache/duxmail/attachments/`, `0600`), and AI agents can inspect metadata and UTF-8 text previews silently via `attachments.fetch`.
 *   **Dynamic Material 3 Theme & i18n:** Syncs live with Dux Shell colors and typography (`dms-colors.json`) and ships English (`en`), Spanish (`es`), and Brazilian Portuguese (`pt`) translations.
+
+---
+
+## 📎 Built-In Attachment Previewer
+
+Click any supported attachment chip in the reading pane to preview it immediately in a **resizable right-hand side panel** without leaving Dux Mail or downloading it into `~/Downloads`. Every attachment chip also keeps two one-click buttons right beside the filename:
+
+- **Click the chip:** Opens (or toggles) the embedded side preview panel. Unsupported binary formats open directly with your default external app.
+- **Open with external app (`open_in_new`):** Launches the attachment directly in your desktop default application from the temporary cache without saving a copy to your home folder.
+- **Save as… (`download`):** Opens the file picker to save a permanent copy wherever you choose.
+- **Expand to Large View (`open_in_full` / `F4`):** Opens a full-window modal overlay with extra room for multi-page PDFs, wide spreadsheets, slides, and media playback.
+- **Keyboard & resize ergonomics:** Drag the 6 px divider between the email reader and the side preview to resize the split; press `F4` to toggle Large View; press `Esc` to close the PDF/document find bar first, then Large View, then the side panel; switching threads automatically closes the preview.
+
+### Supported Formats
+
+| Category | Formats | Capabilities |
+|---|---|---|
+| **PDF** | `.pdf` | Multi-page viewer, zoom in/out/reset, outline/table of contents jump, and in-document text search (`QtQuick.Pdf`). |
+| **Images** | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.svg`, `.bmp`, … | Pan & zoom (`25%`–`800%`), 90° rotation, and animated GIF / animated WebP playback (`qt6-imageformats` for WebP). |
+| **Audio & Video** | `audio/*`, `video/*` (MP4, WebM, MKV, MP3, OGG, FLAC, WAV, …) | Play/pause, seek bar with timestamps, mute/volume, and video viewport (`QtMultimedia`). |
+| **Documents** | `.md`, `.markdown`, `.html`, `.htm`, `.xhtml`, `.docx`, `.odt`, `.ott`, `.rtf` | Headings, formatted inline runs, lists & GFM task lists, blockquotes, fenced code, tables, embedded images, navigable outline, and Markdown/HTML source toggle. |
+| **Spreadsheets & Tables** | `.xlsx`, `.xlsm`, `.ods`, `.csv`, `.tsv` | Multi-sheet tab selector, automatic delimiter detection, numeric column alignment, and paginated row windows (up to 256 columns / 2,000 rows per window). |
+| **Presentations** | `.pptx`, `.odp` | Slide-by-slide navigation, slide outline, structured text/tables/images, and collapsible speaker notes. |
+| **Plain Text & Code** | `text/*`, JSON, YAML, TOML, XML, JS/TS, Python, Go, Shell, SQL, INI, PEM/PGP, … | Line-numbered, line-paginated viewer with optional syntax highlighting (`org.kde.syntaxhighlighting`) and automatic binary detection. |
+
+### Privacy, Safety & Zero Extra Go Dependencies
+
+- **Local-only parsing in Go stdlib:** Office archives (`.docx`, `.odt`, `.xlsx`, `.ods`, `.pptx`, `.odp`), RTF, Markdown, HTML, CSV/TSV, and text pagination are parsed inside `dmail` (`core/internal/previewdoc`) with **zero external Go dependencies** and no external converter processes.
+- **Hardened against malicious attachments:** Strictly bounded reads (2 MiB document cap, 64 MiB ZIP/decompression cap, 4,096 entry cap, 32 embedded image cap), regular-file checks, HTML sanitization (blocks `<script>`, `<iframe>`, `on*=` handlers, and non-`http`/`https`/`mailto` URLs), and remote image/asset blocking so previewing an HTML or Office attachment never leaks tracking pixels or phones home.
+- **Graceful optional Qt6 modules:** PDF (`QtQuick.Pdf`), audio/video (`QtMultimedia`), and code syntax highlighting (`org.kde.syntaxhighlighting`) are detected dynamically at runtime. If an optional Qt6 module is not installed, Dux Mail never crashes — it simply shows a clear notice with the one-click **Open with app** fallback.
+- **Daemon IPC endpoints:** Exposed over `$XDG_RUNTIME_DIR/duxmail.sock` via `attachments.previewText` and `attachments.previewRich` (supporting both cached local paths and on-demand provider fetch into `0600` cache files).
 
 ---
 
@@ -180,7 +212,13 @@ dmail label delete "Auto/Shopping"     # asks first; --yes to skip. Mail is neve
 
 ### Dependencies
 
-- **Runtime (`dmail` + desktop UI):** `quickshell`, `xdg-utils`, and optionally `gnome-keyring` (or another Secret Service provider; falls back to `0600` local files if unavailable).
+- **Runtime (`dmail` + desktop UI):** `quickshell`, `xdg-utils`, `desktop-file-utils`, and optionally `gnome-keyring` (or another Secret Service provider; falls back to `0600` local files if unavailable).
+- **Optional runtime packages for enhanced attachment previews (Arch Linux package names):**
+  - `qt6-webengine` — in-app multi-page PDF viewer with outline & text search (`QtQuick.Pdf`).
+  - `qt6-multimedia` — in-app audio and video attachment playback (`QtMultimedia`).
+  - `syntax-highlighting` — syntax-highlighted code attachment previews (`org.kde.syntaxhighlighting`).
+  - `qt6-imageformats` — animated WebP and additional image format previews.
+  *(Documents, spreadsheets, slides, Markdown, HTML, PNG/JPEG/GIF/SVG images, and plain text work out of the box with no extra dependencies.)*
 - **Building from source:** **Go ≥ 1.25**, `git`, and `make`.
 - **Optional headless CLI helpers (AUR packages install these automatically as needed):** `systemctl --user` for background daemon startup.
 
