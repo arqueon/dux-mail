@@ -145,8 +145,8 @@ var overrides = map[string]map[string]string{
 		// daemon: notification texts
 		"Dux Mail: operation failed":                                              "Dux Mail: 操作失败",
 		"Dux Mail: account needs re-authentication":                               "Dux Mail: 账户需要重新认证",
-		"Use the key button in Settings → Accounts, or run: dmail account reauth": "使用“设置 → 账户”中的钥匙按钮，或运行：dmail account reauth",
-		"Snoozed thread woke up":                                                  "已延后的会话已到期",
+		"Use the key button in Settings → Accounts, or run: dmail account reauth": "打开“设置 → 账户”并点击钥匙图标按钮，或运行：dmail account reauth",
+		"Snoozed thread woke up":                                                  "已延后的会话已恢复显示",
 
 		// oauth: browser callback page
 		"Authorization denied. You can close this tab.":                      "授权被拒绝。你可以关闭此标签页。",
