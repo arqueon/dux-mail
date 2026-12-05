@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import qs.Common
 import qs.Services
@@ -341,7 +342,7 @@ Item {
                     }
 
                     TextEdit {
-                        width: Math.max(80, listRow.width - listRow.leftPadding - 28)
+                        width: Math.max(1, listRow.width - listRow.leftPadding - 28)
                         readOnly: true
                         selectByMouse: true
                         textFormat: TextEdit.RichText
@@ -369,67 +370,126 @@ Item {
             property var blockData: ({})
             property real maxWidth: 600
 
+            readonly property var headerCells: blockData?.headers ?? []
+            readonly property var bodyRows: (blockData?.rows ?? []).slice(0, 40)
+            readonly property int colCount: {
+                let n = headerCells.length;
+                for (let i = 0; i < bodyRows.length; i++)
+                    n = Math.max(n, (bodyRows[i] ?? []).length);
+                return Math.max(1, n);
+            }
+            readonly property real innerWidth: Math.max(1, width - Theme.spacingS * 2)
+            readonly property real colGap: Theme.spacingS
+            readonly property real minColWidth: 80
+            readonly property real colWidth: Math.max(minColWidth, (innerWidth - colGap * Math.max(0, colCount - 1)) / colCount)
+            readonly property real tableWidth: colCount * colWidth + colGap * Math.max(0, colCount - 1)
+            readonly property bool needsHScroll: tableWidth > innerWidth + 1
+
             width: maxWidth
-            implicitHeight: tblCol.implicitHeight + Theme.spacingS * 2
+            implicitHeight: tblCol.implicitHeight + Theme.spacingS * 2 + (needsHScroll ? Theme.spacingS + 6 : 0)
             height: implicitHeight
             radius: Theme.cornerRadiusSmall
             color: Theme.surfaceContainer
             border.width: 1
             border.color: Theme.outlineVariant
+            clip: true
 
-            Column {
-                id: tblCol
+            Flickable {
+                id: tblFlick
 
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.margins: Theme.spacingS
-                spacing: Theme.spacingXS
+                height: tblCol.implicitHeight + (tblBox.needsHScroll ? Theme.spacingS + 6 : 0)
+                flickableDirection: Flickable.HorizontalFlick
+                boundsBehavior: Flickable.StopAtBounds
+                interactive: tblBox.needsHScroll
+                clip: true
+                contentWidth: Math.max(width, tblBox.tableWidth)
+                contentHeight: tblCol.implicitHeight
 
-                Row {
-                    visible: (tblBox.blockData?.headers ?? []).length > 0
-                    width: tblCol.width
-                    spacing: Theme.spacingS
-
-                    Repeater {
-                        model: tblBox.blockData?.headers ?? []
-
-                        StyledText {
-                            required property string modelData
-                            readonly property int colCount: Math.max(1, (tblBox.blockData?.headers ?? []).length)
-
-                            width: Math.max(60, (tblCol.width - Theme.spacingS * Math.max(0, colCount - 1)) / colCount)
-                            text: modelData
-                            color: Theme.surfaceText
-                            font.pixelSize: Theme.fontSizeSmall
-                            font.weight: Font.Bold
-                            wrapMode: Text.Wrap
+                WheelHandler {
+                    enabled: tblBox.needsHScroll
+                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                    onWheel: event => {
+                        const dx = event.pixelDelta.x !== 0
+                            ? event.pixelDelta.x
+                            : (event.angleDelta.x !== 0
+                                ? event.angleDelta.x / 2
+                                : ((event.modifiers & Qt.ShiftModifier) ? event.angleDelta.y / 2 : 0));
+                        if (dx === 0) {
+                            event.accepted = false;
+                            return;
                         }
+                        const maxX = Math.max(0, tblFlick.contentWidth - tblFlick.width);
+                        tblFlick.contentX = Math.max(0, Math.min(maxX, tblFlick.contentX - dx));
                     }
                 }
 
-                Repeater {
-                    model: (tblBox.blockData?.rows ?? []).slice(0, 40)
+                ScrollBar.horizontal: ScrollBar {
+                    id: tblHBar
+
+                    policy: tblBox.needsHScroll ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                    interactive: true
+                    padding: 0
+                    contentItem: Rectangle {
+                        implicitHeight: 5
+                        radius: 2.5
+                        color: tblHBar.pressed ? Theme.primary : Theme.outlineVariant
+                    }
+                    background: Item {}
+                }
+
+                Column {
+                    id: tblCol
+
+                    width: tblFlick.contentWidth
+                    spacing: Theme.spacingXS
 
                     Row {
-                        id: tRow
-
-                        required property var modelData
+                        visible: tblBox.headerCells.length > 0
                         width: tblCol.width
-                        spacing: Theme.spacingS
+                        spacing: tblBox.colGap
 
                         Repeater {
-                            model: tRow.modelData ?? []
+                            model: tblBox.headerCells
 
                             StyledText {
                                 required property string modelData
-                                readonly property int colCount: Math.max(1, (tRow.modelData ?? []).length)
 
-                                width: Math.max(60, (tblCol.width - Theme.spacingS * Math.max(0, colCount - 1)) / colCount)
+                                width: tblBox.colWidth
                                 text: modelData
-                                color: Theme.surfaceVariantText
+                                color: Theme.surfaceText
                                 font.pixelSize: Theme.fontSizeSmall
+                                font.weight: Font.Bold
                                 wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+
+                    Repeater {
+                        model: tblBox.bodyRows
+
+                        Row {
+                            id: tRow
+
+                            required property var modelData
+                            width: tblCol.width
+                            spacing: tblBox.colGap
+
+                            Repeater {
+                                model: tRow.modelData ?? []
+
+                                StyledText {
+                                    required property string modelData
+
+                                    width: tblBox.colWidth
+                                    text: modelData
+                                    color: Theme.surfaceVariantText
+                                    font.pixelSize: Theme.fontSizeSmall
+                                    wrapMode: Text.Wrap
+                                }
                             }
                         }
                     }
@@ -604,7 +664,7 @@ Item {
             Column {
                 id: docColumn
 
-                readonly property real maxWidth: Math.max(120, Math.min(880, docFlick.width - Theme.spacingL))
+                readonly property real maxWidth: Math.max(1, Math.min(880, docFlick.width - Theme.spacingL))
 
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: Theme.spacingXS

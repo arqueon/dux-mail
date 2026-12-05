@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import qs.Common
 import qs.Services
@@ -202,64 +203,126 @@ Item {
                             }
 
                             Rectangle {
+                                id: sTblBox
+
+                                readonly property var headerCells: blk.bType === "table" ? (blk.modelData.headers ?? []) : []
+                                readonly property var bodyRows: blk.bType === "table" ? (blk.modelData.rows ?? []).slice(0, 25) : []
+                                readonly property int colCount: {
+                                    let n = headerCells.length;
+                                    for (let i = 0; i < bodyRows.length; i++)
+                                        n = Math.max(n, (bodyRows[i] ?? []).length);
+                                    return Math.max(1, n);
+                                }
+                                readonly property real innerWidth: Math.max(1, width - Theme.spacingS * 2)
+                                readonly property real colGap: Theme.spacingS
+                                readonly property real minColWidth: 80
+                                readonly property real colWidth: Math.max(minColWidth, (innerWidth - colGap * Math.max(0, colCount - 1)) / colCount)
+                                readonly property real tableWidth: colCount * colWidth + colGap * Math.max(0, colCount - 1)
+                                readonly property bool needsHScroll: tableWidth > innerWidth + 1
+
                                 visible: blk.bType === "table"
                                 width: parent.width
-                                height: sTbl.implicitHeight + Theme.spacingS * 2
+                                height: sTbl.implicitHeight + Theme.spacingS * 2 + (needsHScroll ? Theme.spacingS + 6 : 0)
                                 radius: Theme.cornerRadiusSmall
                                 color: Theme.surfaceContainerHigh
+                                clip: true
 
-                                Column {
-                                    id: sTbl
+                                Flickable {
+                                    id: sTblFlick
 
                                     anchors.left: parent.left
                                     anchors.right: parent.right
                                     anchors.top: parent.top
                                     anchors.margins: Theme.spacingS
-                                    spacing: Theme.spacingXS
+                                    height: sTbl.implicitHeight + (sTblBox.needsHScroll ? Theme.spacingS + 6 : 0)
+                                    flickableDirection: Flickable.HorizontalFlick
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    interactive: sTblBox.needsHScroll
+                                    clip: true
+                                    contentWidth: Math.max(width, sTblBox.tableWidth)
+                                    contentHeight: sTbl.implicitHeight
 
-                                    Row {
-                                        width: parent.width
-                                        spacing: Theme.spacingS
-
-                                        Repeater {
-                                            model: blk.bType === "table" ? (blk.modelData.headers ?? []) : []
-
-                                            StyledText {
-                                                required property string modelData
-                                                readonly property int colCount: Math.max(1, (blk.modelData.headers ?? []).length)
-
-                                                width: Math.max(60, (sTbl.width - Theme.spacingS * Math.max(0, colCount - 1)) / colCount)
-                                                text: modelData
-                                                color: Theme.surfaceText
-                                                font.pixelSize: Theme.fontSizeSmall
-                                                font.weight: Font.Bold
-                                                wrapMode: Text.Wrap
+                                    WheelHandler {
+                                        enabled: sTblBox.needsHScroll
+                                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                        onWheel: event => {
+                                            const dx = event.pixelDelta.x !== 0
+                                                ? event.pixelDelta.x
+                                                : (event.angleDelta.x !== 0
+                                                    ? event.angleDelta.x / 2
+                                                    : ((event.modifiers & Qt.ShiftModifier) ? event.angleDelta.y / 2 : 0));
+                                            if (dx === 0) {
+                                                event.accepted = false;
+                                                return;
                                             }
+                                            const maxX = Math.max(0, sTblFlick.contentWidth - sTblFlick.width);
+                                            sTblFlick.contentX = Math.max(0, Math.min(maxX, sTblFlick.contentX - dx));
                                         }
                                     }
 
-                                    Repeater {
-                                        model: blk.bType === "table" ? (blk.modelData.rows ?? []).slice(0, 25) : []
+                                    ScrollBar.horizontal: ScrollBar {
+                                        id: sTblHBar
+
+                                        policy: sTblBox.needsHScroll ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                                        interactive: true
+                                        padding: 0
+                                        contentItem: Rectangle {
+                                            implicitHeight: 5
+                                            radius: 2.5
+                                            color: sTblHBar.pressed ? Theme.primary : Theme.outlineVariant
+                                        }
+                                        background: Item {}
+                                    }
+
+                                    Column {
+                                        id: sTbl
+
+                                        width: sTblFlick.contentWidth
+                                        spacing: Theme.spacingXS
 
                                         Row {
-                                            id: stRow
-
-                                            required property var modelData
-                                            width: parent.width
-                                            spacing: Theme.spacingS
+                                            visible: sTblBox.headerCells.length > 0
+                                            width: sTbl.width
+                                            spacing: sTblBox.colGap
 
                                             Repeater {
-                                                model: stRow.modelData ?? []
+                                                model: sTblBox.headerCells
 
                                                 StyledText {
                                                     required property string modelData
-                                                    readonly property int colCount: Math.max(1, (stRow.modelData ?? []).length)
 
-                                                    width: Math.max(60, (sTbl.width - Theme.spacingS * Math.max(0, colCount - 1)) / colCount)
+                                                    width: sTblBox.colWidth
                                                     text: modelData
-                                                    color: Theme.surfaceVariantText
+                                                    color: Theme.surfaceText
                                                     font.pixelSize: Theme.fontSizeSmall
+                                                    font.weight: Font.Bold
                                                     wrapMode: Text.Wrap
+                                                }
+                                            }
+                                        }
+
+                                        Repeater {
+                                            model: sTblBox.bodyRows
+
+                                            Row {
+                                                id: stRow
+
+                                                required property var modelData
+                                                width: sTbl.width
+                                                spacing: sTblBox.colGap
+
+                                                Repeater {
+                                                    model: stRow.modelData ?? []
+
+                                                    StyledText {
+                                                        required property string modelData
+
+                                                        width: sTblBox.colWidth
+                                                        text: modelData
+                                                        color: Theme.surfaceVariantText
+                                                        font.pixelSize: Theme.fontSizeSmall
+                                                        wrapMode: Text.Wrap
+                                                    }
                                                 }
                                             }
                                         }
