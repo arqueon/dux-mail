@@ -2,7 +2,7 @@
 
 All notable changes to **Dux Mail** (`dux-mail`, formerly **DankMail** — `dmail` daemon, `dmail mcp` server, Quickshell UI, and the **Dux Mail** `dankmailUnread` Dux Shell companion) are documented in this file.
 
-## [Unreleased]
+## [0.8.3] - 2026-12-10
 
 ### Fixed
 - **"database is locked (517)" on bulk actions (`core/repo/repo.go`):** Transactions now `BEGIN IMMEDIATE` (`_txlock=immediate`). The queue's optimistic apply read the threads and then wrote; if sync committed in between, SQLite failed the write with `SQLITE_BUSY_SNAPSHOT`, which `busy_timeout` cannot retry. Whole-view actions over thousands of threads hit that window reliably.
