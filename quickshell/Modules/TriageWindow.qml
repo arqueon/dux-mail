@@ -166,6 +166,43 @@ FloatingWindow {
         checkedIds = Selection.toggleAll(checkedIds, selectableThreadIds);
     }
 
+    // "Select all" only reaches the loaded pages. When the view has more,
+    // the toolbar offers to select every thread in it (daemon threads.ids),
+    // so archive, mark read, trash and labels cover the whole view.
+    property var wholeViewIds: []
+    property bool wholeViewLoading: false
+    readonly property bool wholeViewChecked: wholeViewIds.length > 0 && checkedIds.length === wholeViewIds.length
+
+    function selectWholeView() {
+        if (wholeViewLoading || DankMailService.filterLabel === "DRAFTS")
+            return;
+        wholeViewLoading = true;
+        DankMailService.threadIdsInView(null, ids => {
+            window.wholeViewLoading = false;
+            const visible = Selection.selectableIds(ids.map(id => ({ "id": id })), window.temporarilyHiddenIds);
+            window.wholeViewIds = visible;
+            window.checkedIds = visible;
+        });
+    }
+
+    // Marks every unread thread of the current view read, loaded or not.
+    property bool markingViewRead: false
+    function markWholeViewRead() {
+        if (markingViewRead)
+            return;
+        markingViewRead = true;
+        DankMailService.threadIdsInView({ "unread": true }, ids => {
+            window.markingViewRead = false;
+            if (ids.length === 0)
+                return;
+            DankMailService.markRead(ids);
+            window.copiedNotice = ids.length === 1
+                ? I18n.tr("1 thread marked as read.", "bulk action")
+                : I18n.tr("%1 threads marked as read.", "bulk action").arg(ids.length);
+            copiedNoticeTimer.restart();
+        });
+    }
+
     // Width of the strip that marks which account a row belongs to.
     readonly property int accountStripWidth: 6
     // Border of the selected thread/draft row. The account strip sits
@@ -1054,17 +1091,22 @@ FloatingWindow {
                 }
             }
 
-            // Spam review: one click marks everything listed as
-            // read, so the folder can be left "reviewed". Only shown when nothing is selected.
+            // One click marks every unread thread of the view read — the
+            // whole view, not only the loaded pages (spam review, inbox
+            // zero). Only shown when nothing is selected.
             DankActionButton {
-                visible: DankMailService.filterLabel === "SPAM" && DankMailService.threads.some(t => t.unread) && window.checkedIds.length === 0
+                id: markViewReadButton
+                readonly property string tooltipLabel: I18n.tr("Mark all as read", "bulk action")
+                visible: DankMailService.filterLabel !== "DRAFTS" && window.checkedIds.length === 0 && (DankMailService.threads.some(t => t.unread) || DankMailService.threadsHasMore)
+                enabled: !window.markingViewRead
                 iconName: "done_all"
                 iconColor: Theme.primary
                 onClicked: {
-                    const ids = DankMailService.threads.filter(t => t.unread).map(t => t.id);
-                    if (ids.length)
-                        DankMailService.markRead(ids);
+                    windowTooltip.hide(markViewReadButton);
+                    window.markWholeViewRead();
                 }
+                onEntered: windowTooltip.show(markViewReadButton, markViewReadButton.tooltipLabel, "bottom")
+                onExited: windowTooltip.hide(markViewReadButton)
             }
 
             // GENERAL BULK ACTIONS TOOLBAR
@@ -1073,7 +1115,7 @@ FloatingWindow {
                 spacing: Theme.spacingS
 
                 StyledText {
-                    text: I18n.tr("%1 selected", "bulk action").arg(window.checkedIds.length)
+                    text: window.wholeViewChecked ? I18n.tr("All %1 in this view selected", "bulk action").arg(window.checkedIds.length) : I18n.tr("%1 selected", "bulk action").arg(window.checkedIds.length)
                     font.pixelSize: Theme.fontSizeSmall
                     font.weight: Font.DemiBold
                     color: Theme.primary
@@ -1094,6 +1136,33 @@ FloatingWindow {
                     }
                     onEntered: windowTooltip.show(selectAllButton, selectAllButton.tooltipLabel, "bottom")
                     onExited: windowTooltip.hide(selectAllButton)
+                }
+
+                // Shown once every loaded row is checked but the view has
+                // more pages: extends the selection to the whole view.
+                StyledRect {
+                    id: wholeViewChip
+                    objectName: "selectWholeViewChip"
+                    visible: window.allThreadsChecked && DankMailService.threadsHasMore && !window.wholeViewChecked && DankMailService.filterLabel !== "DRAFTS"
+                    width: wholeViewLabel.implicitWidth + Theme.spacingL
+                    height: 28
+                    radius: 14
+                    color: Theme.primaryContainer
+
+                    StyledText {
+                        id: wholeViewLabel
+                        anchors.centerIn: parent
+                        text: window.wholeViewLoading ? I18n.tr("Selecting…", "bulk action") : I18n.tr("Select all in this view", "bulk action")
+                        font.pixelSize: Theme.fontSizeSmall
+                        font.weight: Font.Medium
+                        color: Theme.onPrimaryContainer
+                    }
+
+                    StateLayer {
+                        disabled: window.wholeViewLoading
+                        stateColor: Theme.primary
+                        onClicked: window.selectWholeView()
+                    }
                 }
 
                 DankActionButton {
@@ -3723,8 +3792,9 @@ FloatingWindow {
                     }
 
                     // Quick forward: send the latest message to new
-                    // recipients with an optional note. Plain text, no
-                    // attachments — same triage-not-management stance as reply.
+                    // recipients with an optional note. When that message
+                    // has attachments a chip chooses whether they go along
+                    // (on by default, as in webmail forwards).
                     StyledRect {
                         id: forwardArea
                         visible: false
@@ -3735,12 +3805,21 @@ FloatingWindow {
                         property bool sending: false
                         property string error: ""
                         property var suggestions: []
+                        property bool includeAttachments: true
+                        readonly property var sourceAttachments: {
+                            const t = DankMailService.currentThread;
+                            if (!t || !t.messages || t.messages.length === 0)
+                                return [];
+                            return t.messages[t.messages.length - 1].attachments || [];
+                        }
+                        readonly property int sourceAttachmentBytes: sourceAttachments.reduce((sum, a) => sum + (a.size || 0), 0)
 
                         function reset() {
                             visible = false;
                             sending = false;
                             error = "";
                             suggestions = [];
+                            includeAttachments = true;
                             forwardToInput.text = "";
                             forwardNote.text = "";
                         }
@@ -3760,7 +3839,8 @@ FloatingWindow {
                                 return;
                             sending = true;
                             error = "";
-                            DankMailService.forward(t.id, to, forwardNote.text, resp => {
+                            const withAttachments = includeAttachments && sourceAttachments.length > 0;
+                            DankMailService.forward(t.id, to, forwardNote.text, withAttachments, resp => {
                                 forwardArea.sending = false;
                                 if (resp.error) {
                                     forwardArea.error = resp.error;
@@ -3903,6 +3983,49 @@ FloatingWindow {
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: Theme.spacingS
+
+                                StyledRect {
+                                    id: forwardAttachChip
+                                    objectName: "forwardAttachmentsChip"
+                                    visible: forwardArea.sourceAttachments.length > 0
+                                    width: forwardAttachRow.implicitWidth + Theme.spacingL
+                                    height: 28
+                                    radius: 14
+                                    color: forwardArea.includeAttachments ? Theme.primaryContainer : Theme.surfaceContainerHighest
+
+                                    Row {
+                                        id: forwardAttachRow
+                                        anchors.centerIn: parent
+                                        spacing: 4
+
+                                        DankIcon {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            name: forwardArea.includeAttachments ? "attach_file" : "attach_file_off"
+                                            size: 16
+                                            color: forwardArea.includeAttachments ? Theme.onPrimaryContainer : Theme.surfaceTextMedium
+                                        }
+
+                                        StyledText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: {
+                                                const n = forwardArea.sourceAttachments.length;
+                                                const label = forwardArea.includeAttachments
+                                                    ? (n === 1 ? I18n.tr("With 1 attachment", "quick forward") : I18n.tr("With %1 attachments", "quick forward").arg(n))
+                                                    : I18n.tr("Without attachments", "quick forward");
+                                                const size = window.formatSize(forwardArea.sourceAttachmentBytes);
+                                                return forwardArea.includeAttachments && size !== "" ? label + "  ·  " + size : label;
+                                            }
+                                            font.pixelSize: Theme.fontSizeSmall
+                                            color: forwardArea.includeAttachments ? Theme.onPrimaryContainer : Theme.surfaceTextMedium
+                                        }
+                                    }
+
+                                    StateLayer {
+                                        disabled: forwardArea.sending
+                                        stateColor: Theme.primary
+                                        onClicked: forwardArea.includeAttachments = !forwardArea.includeAttachments
+                                    }
+                                }
 
                                 StyledText {
                                     Layout.fillWidth: true

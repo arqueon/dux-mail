@@ -51,11 +51,73 @@ type ThreadFilter struct {
 // threads are hidden (they come back when they wake) except when
 // searching.
 func (r *Repo) ListThreads(ctx context.Context, f ThreadFilter) ([]models.ThreadSummary, error) {
-	q := r.client.Thread.Query().WithAccount()
+	q, ok, err := r.threadQuery(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return []models.ThreadSummary{}, nil
+	}
+	q = q.WithAccount()
 	if f.SentOnly {
 		q = q.WithMessages(func(m *ent.MessageQuery) {
 			m.Where(message.IsSentEQ(true)).Select(message.FieldID, message.FieldDate, message.FieldSnippet, message.FieldTo).Order(ent.Desc(message.FieldDate), ent.Desc(message.FieldID))
 		})
+	}
+	limit := f.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	if f.Offset > 0 {
+		q = q.Offset(f.Offset)
+	}
+	rows, err := q.Limit(limit).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.ThreadSummary, 0, len(rows))
+	for _, t := range rows {
+		summary := threadSummary(t)
+		if f.SentOnly {
+			summary.LastSender = ""
+			if len(t.Edges.Messages) > 0 {
+				sent := t.Edges.Messages[0]
+				summary.LastMessageAt = sent.Date
+				summary.Snippet = sent.Snippet
+				if len(sent.To) > 0 {
+					summary.Participants = sent.To
+				}
+			}
+		}
+		out = append(out, summary)
+	}
+	return out, nil
+}
+
+// ListThreadIDs returns the ids of EVERY cached thread matching f, in list
+// order, ignoring Limit and Offset. "Select all in this view" uses it so a
+// bulk action covers the whole view, not only the pages loaded in the UI.
+func (r *Repo) ListThreadIDs(ctx context.Context, f ThreadFilter) ([]int, error) {
+	q, ok, err := r.threadQuery(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return []int{}, nil
+	}
+	ids, err := q.IDs(ctx)
+	if ids == nil && err == nil {
+		ids = []int{} // JSON [] rather than null for an empty view
+	}
+	return ids, err
+}
+
+// threadQuery builds the filtered, ordered thread query shared by
+// ListThreads and ListThreadIDs. ok=false means nothing can match (a label
+// name no account has).
+func (r *Repo) threadQuery(ctx context.Context, f ThreadFilter) (*ent.ThreadQuery, bool, error) {
+	q := r.client.Thread.Query()
+	if f.SentOnly {
 		q = q.Where(thread.LastSentAtNotNil()).Order(ent.Desc(thread.FieldLastSentAt), ent.Desc(thread.FieldID))
 	} else {
 		if f.SnoozedOnly {
@@ -104,7 +166,7 @@ func (r *Repo) ListThreads(ctx context.Context, f ThreadFilter) ([]models.Thread
 	if f.LabelName != "" {
 		byAccount, err := r.LabelIDsByName(ctx, f.LabelName)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		var any []predicate.Thread
 		for acct, id := range byAccount {
@@ -117,41 +179,14 @@ func (r *Repo) ListThreads(ctx context.Context, f ThreadFilter) ([]models.Thread
 			))
 		}
 		if len(any) == 0 {
-			return []models.ThreadSummary{}, nil
+			return nil, false, nil
 		}
 		q = q.Where(thread.Or(any...))
 	}
 	if f.ExcludeInbox {
 		q = q.Where(thread.InInboxEQ(false))
 	}
-	limit := f.Limit
-	if limit <= 0 || limit > 500 {
-		limit = 100
-	}
-	if f.Offset > 0 {
-		q = q.Offset(f.Offset)
-	}
-	rows, err := q.Limit(limit).All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]models.ThreadSummary, 0, len(rows))
-	for _, t := range rows {
-		summary := threadSummary(t)
-		if f.SentOnly {
-			summary.LastSender = ""
-			if len(t.Edges.Messages) > 0 {
-				sent := t.Edges.Messages[0]
-				summary.LastMessageAt = sent.Date
-				summary.Snippet = sent.Snippet
-				if len(sent.To) > 0 {
-					summary.Participants = sent.To
-				}
-			}
-		}
-		out = append(out, summary)
-	}
-	return out, nil
+	return q, true, nil
 }
 
 // GetThread returns one thread with its messages, oldest first.

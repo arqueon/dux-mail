@@ -27,7 +27,13 @@
   "bulk action": {
     "%1 selected": "%1 seleccionados",
     "Select all": "Seleccionar todo",
-    "Deselect all": "Quitar la selección"
+    "Deselect all": "Quitar la selección",
+    "Mark all as read": "Marcar todo como leído",
+    "1 thread marked as read.": "1 hilo marcado como leído.",
+    "%1 threads marked as read.": "%1 hilos marcados como leídos.",
+    "Select all in this view": "Seleccionar todos los de esta vista",
+    "Selecting…": "Seleccionando…",
+    "All %1 in this view selected": "Los %1 de esta vista seleccionados"
   },
   "header status": {
     "Daemon offline": "Daemon desconectado"
@@ -246,7 +252,10 @@
     "Forward": "Reenviar",
     "Forward to… (comma-separated)": "Reenviar a… (separado por comas)",
     "Add a note (optional) — the message is quoted below. Ctrl+Enter sends": "Añade una nota (opcional) — el mensaje va citado abajo. Ctrl+Enter envía",
-    "Sending…": "Enviando…"
+    "Sending…": "Enviando…",
+    "With 1 attachment": "Con 1 adjunto",
+    "With %1 attachments": "Con %1 adjuntos",
+    "Without attachments": "Sin adjuntos"
   },
   "preview footer": {
     "Plain-text preview — open in web for the full message.": "Vista previa en texto plano — abre en web para el mensaje completo."

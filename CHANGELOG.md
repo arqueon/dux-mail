@@ -2,6 +2,13 @@
 
 All notable changes to **Dux Mail** (`dux-mail`, formerly **DankMail** — `dmail` daemon, `dmail mcp` server, Quickshell UI, and the **Dux Mail** `dankmailUnread` Dux Shell companion) are documented in this file.
 
+## [Unreleased]
+
+### Added — Forward With or Without Attachments & Whole-View Bulk Actions
+- **Forward attachments toggle (`TriageWindow.qml`, `core/cmd/dmail/handlers.go`):** When the latest message has attachments, the quick-forward area shows a chip ("With N attachments · size" / "Without attachments"), on by default. `ops.forward` accepts `includeAttachments`: the daemon downloads each attachment into the `0600` attachment cache (`forwardAttachments`) and queues the compose with those files; if any attachment cannot be fetched the forward fails instead of going out without it. Older callers (and `dmail mcp`'s `forward_thread`) keep the text-only behaviour.
+- **Select all in this view (`threads.ids`, `repo.ListThreadIDs`):** "Select all" still covers the loaded rows; when the view has more pages a "Select all in this view" chip extends the selection to every cached thread of the view (same filters as `threads.list`, no 500-row cap), so archive, mark read, trash, spam and labels apply to the whole view, with the usual 40-second undo.
+- **Mark all as read in any view:** The `done_all` header button, previously spam-only and limited to loaded rows, now appears in every view (except drafts) with nothing selected and marks every unread thread of the view as read via `threads.ids {unread: true}`.
+
 ## [0.8.2] - 2026-12-05
 
 ### Fixed — MCP Elicitation Compatibility (`dmail mcp`)

@@ -791,6 +791,22 @@ Singleton {
         threadSearchController().loadMore();
     }
 
+    // threadIdsInView asks the daemon for the ids of EVERY cached thread in
+    // the current view (threads.ids, no paging), so bulk actions are not
+    // limited to the rows loaded so far. `extra` narrows it further, e.g.
+    // {unread: true}. callback(ids) gets [] on error.
+    function threadIdsInView(extra, callback) {
+        const params = Object.assign(listParams(), extra || {});
+        sendRequest("threads.ids", params, resp => {
+            if (resp.error) {
+                log.warn("threads.ids:", resp.error);
+                opFailed("threads.ids", resp.error);
+            }
+            if (callback)
+                callback(resp.error ? [] : (resp.result || []));
+        });
+    }
+
     function loadThread(id, markRead) {
         sendRequest("threads.get", {
             "id": id
@@ -1161,13 +1177,15 @@ Singleton {
     }
 
     // forward sends the thread's latest message to new recipients as a
-    // fresh compose ("Fwd:" subject + optional note + quoted original,
-    // plain text). `to` is an array of addresses.
-    function forward(id, to, note, callback) {
+    // fresh compose ("Fwd:" subject + optional note + quoted original).
+    // `to` is an array of addresses; includeAttachments also sends the
+    // latest message's attachments.
+    function forward(id, to, note, includeAttachments, callback) {
         sendRequest("ops.forward", {
             "id": id,
             "to": to,
-            "body": note
+            "body": note,
+            "includeAttachments": !!includeAttachments
         }, resp => {
             if (resp.error)
                 log.warn("ops.forward:", resp.error);

@@ -49,50 +49,22 @@ func (d *daemon) registerIPC(srv *ipc.Server) {
 
 	srv.Register("threads.list", func(ctx context.Context, p map[string]any) (any, error) {
 		d.touchActivity()
-		f := repo.ThreadFilter{}
-		f.UnreadOnly, _ = p["unread"].(bool)
-		f.Starred, _ = p["starred"].(bool)
-		f.InboxOnly, _ = p["inbox"].(bool)
-		f.ArchivedOnly, _ = p["archived"].(bool)
-		f.SentOnly, _ = p["sent"].(bool)
-		f.SnoozedOnly, _ = p["snoozed"].(bool)
-		f.Label, _ = p["label"].(string)
-		f.LabelName, _ = p["labelName"].(string)
-		f.Query, _ = p["query"].(string)
-		if f.SnoozedOnly {
-			// Snoozed threads are archived locally until their wake timer fires.
-			f.InboxOnly = false
-		}
-		if f.Query != "" {
-			// A search sweeps the whole cache, not just the inbox.
-			f.InboxOnly = false
-		}
-		if f.Label != "" {
-			// Labeled views (e.g. spam) live outside the inbox.
-			f.InboxOnly = false
-		}
-		if f.LabelName != "" {
-			f.InboxOnly = false
-		}
-		if f.Label == "SPAM" {
-			// Mixed threads (one spam message, thread still in the
-			// inbox) are inbox mail, not spam to review.
-			f.ExcludeInbox = true
-		}
-		if limit, ok := p["limit"].(float64); ok {
-			f.Limit = int(limit)
-		}
-		if offset, ok := p["offset"].(float64); ok && offset > 0 {
-			f.Offset = int(offset)
-		}
-		if s, ok := p["account"].(string); ok && s != "" {
-			id, err := uuid.Parse(s)
-			if err != nil {
-				return nil, fmt.Errorf("bad account id")
-			}
-			f.AccountID = &id
+		f, err := threadFilterFromParams(p)
+		if err != nil {
+			return nil, err
 		}
 		return d.repo.ListThreads(ctx, f)
+	})
+
+	// threads.ids takes the threads.list filters and returns the ids of every
+	// cached thread in that view (no paging), for "select all in this view".
+	srv.Register("threads.ids", func(ctx context.Context, p map[string]any) (any, error) {
+		d.touchActivity()
+		f, err := threadFilterFromParams(p)
+		if err != nil {
+			return nil, err
+		}
+		return d.repo.ListThreadIDs(ctx, f)
 	})
 
 	srv.Register("threads.get", func(ctx context.Context, p map[string]any) (any, error) {
@@ -505,8 +477,9 @@ func (d *daemon) registerIPC(srv *ipc.Server) {
 
 	// ops.forward sends the thread's latest message to new recipients as a
 	// fresh compose (not threaded): "Fwd:" subject, an optional note, then
-	// the quoted original. Plain text only — attachments stay in the
-	// webmail, same as reply.
+	// the quoted original. With includeAttachments the latest message's
+	// attachments are downloaded to the attachment cache and sent along;
+	// without it (the default, kept for older callers) only the text goes.
 	srv.Register("ops.forward", func(ctx context.Context, p map[string]any) (any, error) {
 		d.touchActivity()
 		id, err := intParam(p, "id")
@@ -588,6 +561,14 @@ func (d *daemon) registerIPC(srv *ipc.Server) {
 		}
 
 		draft := provider.ComposeDraft{To: to, Subject: subject, Body: b.String(), HTMLBody: fullHTML, Format: format}
+		if include, _ := p["includeAttachments"].(bool); include {
+			// Fail the whole forward rather than silently dropping a file.
+			atts, err := d.forwardAttachments(ctx, accountID, last)
+			if err != nil {
+				return nil, err
+			}
+			draft.Attachments = atts
+		}
 		return "ok", d.queue.Enqueue(ctx, dsync.Op{
 			AccountID: accountID, Type: dsync.OpCompose,
 			Payload: dsync.OpPayload{Compose: &draft},
@@ -1418,6 +1399,40 @@ func (d *daemon) cacheProviderAttachment(ctx context.Context, acctUUID uuid.UUID
 	return cachedPath, cleanName, nil
 }
 
+// forwardAttachments downloads every attachment of msg into the attachment
+// cache and returns them as local files for an outgoing compose. The queued
+// op only keeps the paths, so retries read the same cached bytes.
+func (d *daemon) forwardAttachments(ctx context.Context, accountID uuid.UUID, msg models.MessageView) ([]provider.AttachmentFile, error) {
+	out := make([]provider.AttachmentFile, 0, len(msg.Attachments))
+	for _, a := range msg.Attachments {
+		messageID := a.MessageID
+		if messageID == "" {
+			messageID = msg.ProviderMessageID
+		}
+		path, cleanName, err := d.cacheProviderAttachment(ctx, accountID, messageID, a.AttachmentID, a.Filename)
+		if err != nil {
+			return nil, fmt.Errorf("attachment %q: %w", a.Filename, err)
+		}
+		st, err := os.Stat(path)
+		if err != nil {
+			return nil, fmt.Errorf("attachment %q: %w", a.Filename, err)
+		}
+		name := strings.TrimSpace(a.Filename)
+		if name == "" {
+			name = cleanName
+		}
+		out = append(out, provider.AttachmentFile{
+			MessageID:    messageID,
+			AttachmentID: a.AttachmentID,
+			Filename:     name,
+			MimeType:     a.MimeType,
+			Size:         st.Size(),
+			Path:         path,
+		})
+	}
+	return out, nil
+}
+
 func (d *daemon) hydrateOutgoingAttachments(ctx context.Context, accountID uuid.UUID, draftID string, provAtts []provider.AttachmentFile, viewAtts []models.AttachmentView) ([]provider.AttachmentFile, []models.AttachmentView, error) {
 	if len(provAtts) == 0 {
 		return provAtts, viewAtts, nil
@@ -1750,4 +1765,54 @@ func uniqueDestPath(dir, name string) string {
 		}
 	}
 	return cand
+}
+
+// threadFilterFromParams maps threads.list / threads.ids params to a repo
+// filter, applying the view rules (searches, labels and snoozed mail live
+// outside the inbox; mixed spam threads stay out of the spam view).
+func threadFilterFromParams(p map[string]any) (repo.ThreadFilter, error) {
+	f := repo.ThreadFilter{}
+	f.UnreadOnly, _ = p["unread"].(bool)
+	f.Starred, _ = p["starred"].(bool)
+	f.InboxOnly, _ = p["inbox"].(bool)
+	f.ArchivedOnly, _ = p["archived"].(bool)
+	f.SentOnly, _ = p["sent"].(bool)
+	f.SnoozedOnly, _ = p["snoozed"].(bool)
+	f.Label, _ = p["label"].(string)
+	f.LabelName, _ = p["labelName"].(string)
+	f.Query, _ = p["query"].(string)
+	if f.SnoozedOnly {
+		// Snoozed threads are archived locally until their wake timer fires.
+		f.InboxOnly = false
+	}
+	if f.Query != "" {
+		// A search sweeps the whole cache, not just the inbox.
+		f.InboxOnly = false
+	}
+	if f.Label != "" {
+		// Labeled views (e.g. spam) live outside the inbox.
+		f.InboxOnly = false
+	}
+	if f.LabelName != "" {
+		f.InboxOnly = false
+	}
+	if f.Label == "SPAM" {
+		// Mixed threads (one spam message, thread still in the
+		// inbox) are inbox mail, not spam to review.
+		f.ExcludeInbox = true
+	}
+	if limit, ok := p["limit"].(float64); ok {
+		f.Limit = int(limit)
+	}
+	if offset, ok := p["offset"].(float64); ok && offset > 0 {
+		f.Offset = int(offset)
+	}
+	if s, ok := p["account"].(string); ok && s != "" {
+		id, err := uuid.Parse(s)
+		if err != nil {
+			return f, fmt.Errorf("bad account id")
+		}
+		f.AccountID = &id
+	}
+	return f, nil
 }
