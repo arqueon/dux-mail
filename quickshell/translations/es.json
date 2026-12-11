@@ -238,7 +238,9 @@
     "Discard draft": "Descartar borrador",
     "Save draft": "Guardar borrador",
     "Saving…": "Guardando…",
-    "Draft saved": "Borrador guardado"
+    "Draft saved": "Borrador guardado",
+    "Saved automatically": "Guardado automáticamente",
+    "Reply saved as a draft": "Respuesta guardada como borrador"
   },
   "quick reply": {
     "To": "Para",

@@ -40,7 +40,87 @@ FloatingWindow {
     property string error: ""
     property string statusNotice: ""
 
+    // Autosave: edits mark the message dirty; it is saved as a draft 3 s
+    // after typing stops, and when the window closes or is reused for
+    // another message. Sending or discarding clears it, so nothing is saved
+    // after that. _session tells a late save reply which message it was for.
+    property bool dirty: false
+    property bool _loading: false
+    property bool _discarded: false
+    property int _session: 0
+
+    function markDirty() {
+        if (_loading || !visible || sending)
+            return;
+        dirty = true;
+        autosaveTimer.restart();
+    }
+
+    function hasContent() {
+        return recipients.length > 0 || ccRecipients.length > 0 || bccRecipients.length > 0 || subjectField.text.trim() !== "" || bodyInput.text.trim() !== "" || attachments.length > 0;
+    }
+
+    // Saves pending edits before the fields are reset or the window hides.
+    function flushAutosave() {
+        autosaveTimer.stop();
+        if (!dirty || sending || _discarded)
+            return;
+        if (savingDraft) {
+            // Hand the latest edits to the running save's reply, which
+            // re-saves them with the draft id it gets back.
+            if (hasContent()) {
+                const next = Object.assign({}, _exitParams);
+                next[_session] = draftParams();
+                _exitParams = next;
+            }
+            return;
+        }
+        saveDraft(false, true);
+    }
+
+    property var _exitParams: ({})
+
+    Timer {
+        id: autosaveTimer
+        interval: 3000
+        repeat: false
+        onTriggered: {
+            if (modal.dirty)
+                modal.saveDraft(false, true);
+        }
+    }
+
+    onVisibleChanged: {
+        if (!visible)
+            flushAutosave();
+    }
+    onRecipientsChanged: markDirty()
+    onCcRecipientsChanged: markDirty()
+    onBccRecipientsChanged: markDirty()
+    onAttachmentsChanged: markDirty()
+    onFormatModeChanged: markDirty()
+    onAccountIdChanged: markDirty()
+
+    Connections {
+        target: subjectField
+        function onTextChanged() {
+            modal.markDirty();
+        }
+    }
+
+    Connections {
+        target: bodyInput
+        function onTextChanged() {
+            modal.markDirty();
+        }
+    }
+
     function resetFields() {
+        flushAutosave();
+        _loading = true;
+        _session++;
+        dirty = false;
+        _discarded = false;
         draftId = "";
         providerMessageId = "";
         threadId = 0;
@@ -68,6 +148,7 @@ FloatingWindow {
         bodyInput.text = "";
         linkLabelInput.text = "";
         linkUrlInput.text = "";
+        _loading = false;
     }
 
     function show() {
@@ -95,6 +176,7 @@ FloatingWindow {
 
     function showPrefilled(p) {
         resetFields();
+        _loading = true;
         if (p) {
             recipients = _uniqueNormalized(p.to);
             ccRecipients = _uniqueNormalized(p.cc);
@@ -105,6 +187,7 @@ FloatingWindow {
             if (p.body !== undefined && p.body !== null)
                 bodyInput.text = String(p.body);
         }
+        _loading = false;
         visible = true;
         if (recipients.length === 0)
             toInput.forceActiveFocus();
@@ -118,6 +201,7 @@ FloatingWindow {
         if (!d)
             return;
         resetFields();
+        _loading = true;
         draftId = d.id || "";
         providerMessageId = d.providerMessageId || "";
         threadId = d.threadId || 0;
@@ -147,6 +231,7 @@ FloatingWindow {
             bodyInput.text = d.body || "";
         }
         subjectField.text = d.subject || "";
+        _loading = false;
         visible = true;
         bodyInput.forceActiveFocus();
     }
@@ -352,17 +437,85 @@ FloatingWindow {
         bodyInput.forceActiveFocus();
     }
 
-    function saveDraft(closeAfter) {
-        flushTypedRecipients();
-        if (savingDraft || accountId === "")
+    // auto: an autosave. It leaves a half-typed address in the input alone
+    // (no flushTypedRecipients) and, if a save is already running, lets that
+    // one's reply schedule the next.
+    function saveDraft(closeAfter, auto) {
+        if (!auto)
+            flushTypedRecipients();
+        if (accountId === "" || sending)
             return;
-        if (recipients.length === 0 && ccRecipients.length === 0 && bccRecipients.length === 0 && subjectField.text.trim() === "" && bodyInput.text.trim() === "" && attachments.length === 0)
+        if (savingDraft) {
+            if (!auto)
+                dirty = true;
             return;
+        }
+        if (!hasContent()) {
+            dirty = false;
+            return;
+        }
+        autosaveTimer.stop();
         savingDraft = true;
+        dirty = false;
         error = "";
-        statusNotice = "";
+        if (!auto)
+            statusNotice = "";
+        const session = _session;
+        DankMailService.saveDraft(draftParams(), resp => {
+            if (session !== modal._session) {
+                // The window moved on to another message meanwhile: send
+                // on edits left behind, or drop the draft if discarded/sent.
+                const pending = modal._exitParams[session];
+                if (pending) {
+                    const rest = Object.assign({}, modal._exitParams);
+                    delete rest[session];
+                    modal._exitParams = rest;
+                }
+                if (!resp.error && resp.result && resp.result.id && modal._discardedSessions.indexOf(session) !== -1) {
+                    DankMailService.deleteDraft(resp.result.id, null);
+                } else if (pending) {
+                    if (!resp.error && resp.result && resp.result.id)
+                        pending.id = resp.result.id;
+                    DankMailService.saveDraft(pending, null);
+                }
+                return;
+            }
+            modal.savingDraft = false;
+            if (resp.error) {
+                modal.error = resp.error;
+                modal.dirty = true;
+                return;
+            }
+            if (modal._discarded) {
+                if (resp.result && resp.result.id)
+                    DankMailService.deleteDraft(resp.result.id, null);
+                return;
+            }
+            modal._loading = true;
+            if (resp.result && resp.result.id)
+                modal.draftId = resp.result.id;
+            if (resp.result && resp.result.providerMessageId)
+                modal.providerMessageId = resp.result.providerMessageId;
+            if (resp.result && resp.result.attachments)
+                modal.attachments = resp.result.attachments;
+            modal._loading = false;
+            modal.statusNotice = auto ? I18n.tr("Saved automatically", "compose") : I18n.tr("Draft saved", "compose");
+            if (closeAfter)
+                modal.visible = false;
+            // Edits made while this save was running.
+            if (modal.dirty) {
+                if (modal.visible)
+                    autosaveTimer.restart();
+                else
+                    modal.saveDraft(false, true);
+            }
+        });
+    }
+
+    // drafts.save params for the message as it stands now.
+    function draftParams() {
         const isHtml = formatMode === "html";
-        DankMailService.saveDraft({
+        return {
             "id": draftId,
             "account": accountId,
             "threadId": threadId,
@@ -376,25 +529,16 @@ FloatingWindow {
             "htmlBody": isHtml ? bodyInput.text : "",
             "format": formatMode === "plain" ? "plain" : (isHtml ? "html" : "markdown"),
             "attachments": attachments
-        }, resp => {
-            modal.savingDraft = false;
-            if (resp.error) {
-                modal.error = resp.error;
-                return;
-            }
-            if (resp.result && resp.result.id)
-                modal.draftId = resp.result.id;
-            if (resp.result && resp.result.providerMessageId)
-                modal.providerMessageId = resp.result.providerMessageId;
-            if (resp.result && resp.result.attachments)
-                modal.attachments = resp.result.attachments;
-            modal.statusNotice = I18n.tr("Draft saved", "compose");
-            if (closeAfter)
-                modal.visible = false;
-        });
+        };
     }
 
+    property var _discardedSessions: []
+
     function discardDraft() {
+        autosaveTimer.stop();
+        dirty = false;
+        _discarded = true;
+        _discardedSessions = _discardedSessions.concat([_session]);
         if (draftId !== "") {
             const idToRemove = draftId;
             DankMailService.deleteDraft(idToRemove, () => {
@@ -410,6 +554,7 @@ FloatingWindow {
         const totalRcpts = recipients.length + ccRecipients.length + bccRecipients.length;
         if (totalRcpts === 0 || (bodyInput.text.trim() === "" && attachments.length === 0) || sending || accountId === "")
             return;
+        autosaveTimer.stop();
         sending = true;
         error = "";
         statusNotice = "";
@@ -420,6 +565,10 @@ FloatingWindow {
                 modal.error = resp.error;
                 return;
             }
+            modal.dirty = false;
+            // A save still running would leave a stale draft behind.
+            modal._discarded = true;
+            modal._discardedSessions = modal._discardedSessions.concat([modal._session]);
             modal.visible = false;
         }, {
             "cc": ccRecipients,

@@ -238,7 +238,9 @@
     "Discard draft": "Descartar rascunho",
     "Save draft": "Salvar rascunho",
     "Saving…": "Salvando…",
-    "Draft saved": "Rascunho salvo"
+    "Draft saved": "Rascunho salvo",
+    "Saved automatically": "Salvo automaticamente",
+    "Reply saved as a draft": "Resposta salva como rascunho"
   },
   "quick reply": {
     "To": "Para",

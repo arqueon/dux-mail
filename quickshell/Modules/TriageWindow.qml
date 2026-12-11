@@ -3238,7 +3238,61 @@ FloatingWindow {
                         property string draftId: ""
                         property string error: ""
 
+                        // Autosave: the first edit pins the thread and the
+                        // message being answered (the selection can move on
+                        // before the save runs); edits are saved as a draft
+                        // 3 s after typing stops and when the reply is left
+                        // (another thread, closing the window). Sending or
+                        // moving the text to the full composer clears it.
+                        property bool dirty: false
+                        property bool resetting: false
+                        property int session: 0
+                        property var draftThread: null
+                        property var draftMessage: null
+
+                        function markDirty() {
+                            if (resetting || sending)
+                                return;
+                            if (!draftThread) {
+                                draftThread = DankMailService.currentThread;
+                                draftMessage = window.previewMessage();
+                            }
+                            dirty = true;
+                            replyAutosaveTimer.restart();
+                        }
+
+                        onAttachmentsChanged: markDirty()
+                        onReplyAllChanged: markDirty()
+
+                        Timer {
+                            id: replyAutosaveTimer
+                            interval: 3000
+                            repeat: false
+                            onTriggered: {
+                                if (replyArea.dirty)
+                                    replyArea.saveAsDraft(true);
+                            }
+                        }
+
                         function reset() {
+                            replyAutosaveTimer.stop();
+                            if (dirty && !sending) {
+                                if (savingDraft) {
+                                    const pending = hasContent() ? draftParams() : null;
+                                    if (pending) {
+                                        const next = Object.assign({}, exitParams);
+                                        next[session] = pending;
+                                        exitParams = next;
+                                    }
+                                } else {
+                                    saveAsDraft(true);
+                                }
+                            }
+                            resetting = true;
+                            session++;
+                            dirty = false;
+                            draftThread = null;
+                            draftMessage = null;
                             visible = false;
                             sending = false;
                             savingDraft = false;
@@ -3249,6 +3303,7 @@ FloatingWindow {
                             draftId = "";
                             error = "";
                             replyInput.text = "";
+                            resetting = false;
                         }
 
                         function wrapSelection(prefix, suffix, placeholder) {
@@ -3314,19 +3369,22 @@ FloatingWindow {
                             attachments = list;
                         }
 
-                        function saveAsDraft() {
-                            const t = DankMailService.currentThread;
-                            if (!t || savingDraft || (replyInput.text.trim() === "" && attachments.length === 0))
-                                return;
-                            savingDraft = true;
-                            error = "";
-                            const last = window.previewMessage();
+                        function hasContent() {
+                            return replyInput.text.trim() !== "" || attachments.length > 0;
+                        }
+
+                        // drafts.save params for the reply as it stands now.
+                        function draftParams() {
+                            const t = draftThread || DankMailService.currentThread;
+                            if (!t)
+                                return null;
+                            const last = draftThread ? draftMessage : window.previewMessage();
                             const toList = last ? [DankMailService.parseAddress(last.from).email || last.from] : [];
                             const ccList = (replyAll && last) ? (last.to || []).concat(last.cc || []) : [];
                             let subj = t.subject || "";
                             if (!/^re:/i.test(subj.trim()))
                                 subj = "Re: " + subj;
-                            DankMailService.saveDraft({
+                            return {
                                 "id": draftId,
                                 "account": t.accountId,
                                 "threadId": t.id,
@@ -3338,16 +3396,66 @@ FloatingWindow {
                                 "body": replyInput.text,
                                 "format": replyArea.formatMode === "plain" ? "plain" : "markdown",
                                 "attachments": attachments
-                            }, resp => {
+                            };
+                        }
+
+                        // Edits left behind while a save was still running,
+                        // keyed by session: that save's reply sends them on
+                        // with the draft id it got back.
+                        property var exitParams: ({})
+
+                        function saveAsDraft(auto) {
+                            if (sending)
+                                return;
+                            if (savingDraft) {
+                                // The running save's reply schedules the next.
+                                dirty = true;
+                                return;
+                            }
+                            if (!hasContent()) {
+                                dirty = false;
+                                return;
+                            }
+                            const params = draftParams();
+                            if (!params)
+                                return;
+                            replyAutosaveTimer.stop();
+                            savingDraft = true;
+                            dirty = false;
+                            error = "";
+                            const mySession = session;
+                            DankMailService.saveDraft(params, resp => {
+                                if (mySession !== replyArea.session) {
+                                    // Saved on the way out (thread switch, close).
+                                    const pending = replyArea.exitParams[mySession];
+                                    if (pending) {
+                                        const rest = Object.assign({}, replyArea.exitParams);
+                                        delete rest[mySession];
+                                        replyArea.exitParams = rest;
+                                        if (!resp.error && resp.result && resp.result.id)
+                                            pending.id = resp.result.id;
+                                        DankMailService.saveDraft(pending, null);
+                                    }
+                                    if (!resp.error) {
+                                        window.copiedNotice = I18n.tr("Reply saved as a draft", "compose");
+                                        copiedNoticeTimer.restart();
+                                    }
+                                    return;
+                                }
                                 replyArea.savingDraft = false;
                                 if (resp.error) {
                                     replyArea.error = resp.error;
+                                    replyArea.dirty = true;
                                     return;
                                 }
                                 if (resp.result && resp.result.id)
                                     replyArea.draftId = resp.result.id;
-                                window.copiedNotice = I18n.tr("Draft saved", "compose");
-                                copiedNoticeTimer.restart();
+                                if (!auto) {
+                                    window.copiedNotice = I18n.tr("Draft saved", "compose");
+                                    copiedNoticeTimer.restart();
+                                }
+                                if (replyArea.dirty)
+                                    replyAutosaveTimer.restart();
                             });
                         }
 
@@ -3374,6 +3482,7 @@ FloatingWindow {
                                 "format": replyArea.formatMode,
                                 "attachments": attachments
                             });
+                            replyArea.dirty = false;
                             replyArea.reset();
                         }
 
@@ -3383,12 +3492,14 @@ FloatingWindow {
                                 return;
                             sending = true;
                             error = "";
+                            replyAutosaveTimer.stop();
                             DankMailService.reply(t.id, replyInput.text, replyAll, resp => {
                                 replyArea.sending = false;
                                 if (resp.error) {
                                     replyArea.error = resp.error;
                                     return;
                                 }
+                                replyArea.dirty = false;
                                 replyArea.reset();
                             }, {
                                 "attachments": attachments,
@@ -3665,6 +3776,7 @@ FloatingWindow {
                                     TextEdit {
                                         id: replyInput
                                         visible: !replyArea.previewMode
+                                        onTextChanged: replyArea.markDirty()
                                         width: parent.width
                                         wrapMode: TextEdit.Wrap
                                         textFormat: TextEdit.PlainText
