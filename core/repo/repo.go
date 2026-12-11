@@ -49,8 +49,15 @@ func registerSQLiteFuncs() error {
 
 // OpenFile opens (creating if needed) the SQLite database at path and
 // runs schema migration.
+//
+// _txlock=immediate makes every transaction BEGIN IMMEDIATE. Our
+// transactions read then write; a deferred one that reads while sync
+// commits elsewhere fails its first write with SQLITE_BUSY_SNAPSHOT (517),
+// which busy_timeout cannot retry. Taking the write lock up front makes the
+// other writer wait (busy_timeout) instead — bulk ops over thousands of
+// threads hit this window during sync.
 func OpenFile(ctx context.Context, path string) (*ent.Client, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", path)
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_txlock=immediate", path)
 	return open(ctx, dsn)
 }
 
