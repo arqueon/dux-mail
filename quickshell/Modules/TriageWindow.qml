@@ -857,6 +857,11 @@ FloatingWindow {
                     Layout.preferredHeight: 36
                     iconName: "search"
                     placeholderText: I18n.tr("Search mail…", "search")
+                    Component.onCompleted: {
+                        if (DankMailService.searchQuery !== "") {
+                            DankMailService.searchQuery = "";
+                        }
+                    }
                     onTextChanged: {
                         DankMailService.searchQuery = text.trim();
                         searchDebounce.restart();
@@ -1037,11 +1042,13 @@ FloatingWindow {
                             DankMailService.filterStarred = parent.modelData.key === "starred";
                             DankMailService.filterSnoozed = parent.modelData.key === "snoozed";
                             DankMailService.filterArchived = parent.modelData.key === "archived";
+                            const wasDrafts = DankMailService.filterLabel === "DRAFTS";
                             DankMailService.filterLabel = parent.modelData.key === "spam" ? "SPAM" : parent.modelData.key === "sent" ? "SENT" : parent.modelData.key === "drafts" ? "DRAFTS" : "";
                             window.checkedIds = [];
                             if (parent.modelData.key === "drafts") {
                                 DankMailService.currentThread = null;
-                                DankMailService.refreshDrafts(true);
+                                if (wasDrafts)
+                                    DankMailService.refreshDrafts(true);
                             } else {
                                 DankMailService.currentDraft = null;
                                 DankMailService.refreshThreads();
@@ -2070,7 +2077,7 @@ FloatingWindow {
                     delegate: Rectangle {
                         id: draftRow
                         required property var modelData
-                        readonly property bool selected: DankMailService.currentDraft && DankMailService.currentDraft.id === modelData.id
+                        readonly property bool selected: !!(DankMailService.currentDraft && DankMailService.currentDraft.id === modelData.id)
 
                         width: draftList.width
                         height: 76
@@ -2154,7 +2161,7 @@ FloatingWindow {
                             }
 
                             DankIcon {
-                                visible: draftRow.modelData.attachments && draftRow.modelData.attachments.length > 0
+                                visible: !!(draftRow.modelData.attachments && draftRow.modelData.attachments.length > 0)
                                 name: "attach_file"
                                 size: Theme.iconSizeSmall
                                 color: Theme.surfaceTextMedium
