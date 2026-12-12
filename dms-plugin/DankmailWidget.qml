@@ -317,8 +317,8 @@ PluginComponent {
     function senderInfoOf(t) {
         if (!t)
             return { "prefix": "", "latest": "", "count": 0 };
-        if (Array.isArray(t.to)) {
-            if (t.to.length === 0)
+        if (root.mailboxView === "drafts" || Array.isArray(t.to)) {
+            if (!Array.isArray(t.to) || t.to.length === 0)
                 return { "prefix": "", "latest": I18n.trFor("dankmailUnread", "Draft"), "count": 0 };
             return { "prefix": "", "latest": root.displayAddrName(t.to[0]), "count": 0 };
         }
@@ -981,7 +981,7 @@ PluginComponent {
                                         // no logical sender and skip it).
                                         Rectangle {
                                             id: senderAvatarBubble
-                                            visible: !Array.isArray(mailRow.modelData.to)
+                                            visible: root.mailboxView !== "drafts" && !Array.isArray(mailRow.modelData.to)
                                             width: root.avatarSize
                                             height: root.avatarSize
                                             radius: Theme.fullRadius(width, height)

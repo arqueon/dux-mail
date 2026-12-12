@@ -2,6 +2,12 @@
 
 All notable changes to **Dux Mail** (`dux-mail`, formerly **DankMail** — `dmail` daemon, `dmail mcp` server, Quickshell UI, and the **Dux Mail** `dankmailUnread` Dux Shell companion) are documented in this file.
 
+## [0.8.4] - 2026-12-12
+
+### Fixed — Drafts Visibility After Window Reopen & Recipientless Drafts
+- **Stale search query hiding drafts after reopening the window (`TriageWindow.qml`):** `searchField` is recreated when `TriageWindow` is hidden and reopened (`LazyLoader`), while `DankMailService.searchQuery` stayed populated in the singleton. The search input looked empty, yet `refreshDrafts()` still sent the old `query` to `drafts.list`, causing the Drafts view to appear empty across all accounts. `searchField` now clears `DankMailService.searchQuery` on creation; clicking the Drafts chip also avoids firing a duplicate `refreshDrafts(true)` call, and `draftRow.selected` / attachment visibility coerce cleanly to boolean (`!!`).
+- **Recipientless drafts in the DankBar companion (`dms-plugin/DankmailWidget.qml`):** Drafts with no `To` recipients serialize `"to": null`, so `Array.isArray(t.to)` evaluated to `false` and rendered them without the "Draft" label and with an empty sender avatar. Draft detection now checks `root.mailboxView === "drafts"` in addition to `Array.isArray(t.to)`.
+
 ## [0.8.3] - 2026-12-10
 
 ### Fixed
