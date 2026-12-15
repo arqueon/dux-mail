@@ -123,6 +123,7 @@ func runDaemon(shellDir string, hidden bool) error {
 	d.registerIPC(srv)
 	d.registerAccountIPC(srv)
 	d.registerMCPIPC(srv)
+	d.registerAttachIPC(srv)
 	ipcErr := make(chan error, 1)
 	wg.Add(1)
 	go func() {

@@ -1058,16 +1058,54 @@ Singleton {
         });
     }
 
-    function saveAttachmentAs(threadId, att, destDir, callback) {
+    function saveAttachmentAs(threadId, att, destDir, callback, destPath) {
         sendRequest("attachments.saveAs", {
             "threadId": threadId,
             "messageId": (att && att.messageId) ? att.messageId : "",
             "attachmentId": (att && att.attachmentId) ? att.attachmentId : "",
             "filename": (att && att.filename) ? att.filename : "",
-            "destDir": destDir || ""
+            "destDir": destDir || "",
+            "destPath": destPath || ""
         }, resp => {
             if (callback)
                 callback(resp);
+        });
+    }
+
+    // Opens the desktop portal's file chooser (Dux Files when it is the
+    // FileChooser backend). onFallback runs when no portal answers, so the
+    // caller can open the built-in picker instead.
+    function pickFiles(title, multiple, onPicked, onFallback) {
+        sendRequest("files.pick", {
+            "title": title,
+            "multiple": multiple
+        }, resp => _portalReply(resp, onPicked, onFallback));
+    }
+
+    function pickSaveFile(title, name, onPicked, onFallback) {
+        sendRequest("files.saveAs", {
+            "title": title,
+            "name": name || ""
+        }, resp => _portalReply(resp, paths => onPicked(paths[0]), onFallback));
+    }
+
+    function _portalReply(resp, onPicked, onFallback) {
+        const r = resp ? resp.result : null;
+        if (!r || resp.error || r.status === "unavailable") {
+            if (onFallback)
+                onFallback();
+            return;
+        }
+        if (r.status === "ok" && (r.paths || []).length > 0)
+            onPicked(r.paths);
+    }
+
+    // Reads copied files or a pasted image from the clipboard as attachment
+    // paths; callback(paths) gets [] when there is nothing to attach.
+    function clipboardAttachments(callback) {
+        sendRequest("clipboard.attach", {}, resp => {
+            const r = resp ? resp.result : null;
+            callback(r && r.status === "ok" ? (r.paths || []) : []);
         });
     }
 

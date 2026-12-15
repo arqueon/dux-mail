@@ -240,7 +240,9 @@
     "Saving…": "Salvando…",
     "Draft saved": "Rascunho salvo",
     "Saved automatically": "Salvo automaticamente",
-    "Reply saved as a draft": "Resposta salva como rascunho"
+    "Reply saved as a draft": "Resposta salva como rascunho",
+    "Drop to attach": "Solte para anexar",
+    "Web links are not attached: %1": "Links da web não são anexados: %1"
   },
   "quick reply": {
     "To": "Para",

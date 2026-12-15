@@ -631,7 +631,7 @@ Item {
                                     horizontalPadding: Theme.spacingM
                                     backgroundColor: Theme.surfaceContainerHigh
                                     textColor: Theme.surfaceText
-                                    onClicked: mcpJsonPicker.openSingle([".json"])
+                                    onClicked: DankMailService.pickFiles(I18n.tr("Select file", "file picker"), false, paths => mcpPage.agentJsonPath = paths[0], () => mcpJsonPicker.openSingle([".json"]))
                                 }
                             }
 

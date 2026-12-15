@@ -742,7 +742,7 @@ FloatingWindow {
                                 iconName: "folder_open"
                                 backgroundColor: Theme.surfaceContainerHigh
                                 textColor: Theme.surfaceText
-                                onClicked: jsonFilePicker.openSingle([".json"])
+                                onClicked: DankMailService.pickFiles(I18n.tr("Select file", "file picker"), false, paths => modal.clientJsonPath = paths[0], () => jsonFilePicker.openSingle([".json"]))
                             }
                         }
 

@@ -58,6 +58,9 @@ var overrides = map[string]map[string]string{
 		"Use the key button in Settings → Accounts, or run: dmail account reauth": "Usa el botón de llave en Ajustes → Cuentas, o ejecuta: dmail account reauth",
 		"Snoozed thread woke up":                                                  "Pospuesto despertó",
 
+		// daemon: file name for an image pasted as an attachment
+		"Screenshot": "Captura",
+
 		// oauth: browser callback page
 		"Authorization denied. You can close this tab.":                      "Autorización denegada. Puedes cerrar esta pestaña.",
 		"Account authorized. You can close this tab and return to Dux Mail.": "Cuenta autorizada. Puedes cerrar esta pestaña y volver a Dux Mail.",
@@ -102,6 +105,9 @@ var overrides = map[string]map[string]string{
 		"Dux Mail: account needs re-authentication":                               "Dux Mail: a conta precisa ser reautenticada",
 		"Use the key button in Settings → Accounts, or run: dmail account reauth": "Use o botão de chave em Configurações → Contas, ou execute: dmail account reauth",
 		"Snoozed thread woke up":                                                  "Conversa adiada voltou",
+
+		// daemon: file name for an image pasted as an attachment
+		"Screenshot": "Captura de tela",
 
 		// oauth: browser callback page
 		"Authorization denied. You can close this tab.":                      "Autorização negada. Você pode fechar esta aba.",

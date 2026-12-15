@@ -4,6 +4,7 @@ import Quickshell
 import qs.Common
 import qs.Services
 import qs.Widgets
+import "../Common/AttachInput.js" as AttachInput
 import "../Common/BodyFormatter.js" as BodyFormatter
 
 // Full composer and draft editor: sender-account selector, To/Cc/Bcc with
@@ -311,6 +312,28 @@ FloatingWindow {
             }
         }
         attachments = list;
+    }
+
+    function pickAttachments() {
+        DankMailService.pickFiles(I18n.tr("Attach files", "compose"), true, paths => modal.addAttachmentFiles(paths), () => filePicker.open());
+    }
+
+    // Ctrl+V: copied files or a screenshot become attachments; ordinary text
+    // pastes as usual (also when the clipboard turns out to hold nothing).
+    function pasteIntoBody(event) {
+        if (!AttachInput.pasteWantsAttach(Quickshell.clipboardText))
+            return;
+        event.accepted = true;
+        DankMailService.clipboardAttachments(paths => {
+            if (paths.length > 0)
+                modal.addAttachmentFiles(paths);
+            else
+                bodyInput.paste();
+        });
+    }
+
+    function noteSkippedLinks(count) {
+        modal.error = I18n.tr("Web links are not attached: %1", "compose").arg(count);
     }
 
     function removeAttachment(idx) {
@@ -1114,7 +1137,7 @@ FloatingWindow {
                 iconColor: modal.attachments.length > 0 ? Theme.primary : Theme.surfaceText
                 onEntered: composeTooltip.show(this, I18n.tr("Attach file", "compose"), "top")
                 onExited: composeTooltip.hide(this)
-                onClicked: filePicker.open()
+                onClicked: modal.pickAttachments()
             }
 
             Item {
@@ -1347,6 +1370,8 @@ FloatingWindow {
                         if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ControlModifier)) {
                             event.accepted = true;
                             modal.send();
+                        } else if (event.matches(StandardKey.Paste)) {
+                            modal.pasteIntoBody(event);
                         }
                     }
 
@@ -1496,5 +1521,11 @@ FloatingWindow {
 
     DankTooltip {
         id: composeTooltip
+    }
+
+    AttachDropArea {
+        anchors.fill: parent
+        onFilesDropped: paths => modal.addAttachmentFiles(paths)
+        onLinksSkipped: count => modal.noteSkippedLinks(count)
     }
 }

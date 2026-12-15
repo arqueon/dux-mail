@@ -118,6 +118,9 @@ func DraftsPath() string { return filepath.Join(DataDir(), "drafts.json") }
 // AttachmentsCacheDir holds on-demand downloaded message attachments.
 func AttachmentsCacheDir() string { return filepath.Join(CacheDir(), "attachments") }
 
+// PastedDir holds images pasted from the clipboard as attachments.
+func PastedDir() string { return filepath.Join(CacheDir(), "pasted") }
+
 // OAuthClientsPath stores reusable desktop OAuth client IDs/secrets when the
 // desktop keyring is locked or unavailable (0600 permissions).
 func OAuthClientsPath() string { return filepath.Join(DataDir(), "oauth-clients.json") }

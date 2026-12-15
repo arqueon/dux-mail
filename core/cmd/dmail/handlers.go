@@ -423,19 +423,10 @@ func (d *daemon) registerIPC(srv *ipc.Server) {
 		if err != nil {
 			return nil, err
 		}
-		destDir, _ := p["destDir"].(string)
-		destDir = expandUserDir(destDir)
-		if destDir == "" {
-			return nil, fmt.Errorf("destination directory is required")
-		}
-		if err := os.MkdirAll(destDir, 0o755); err != nil {
+		outPath, err := attachmentSaveTarget(p, cleanName)
+		if err != nil {
 			return nil, err
 		}
-		destName, _ := p["destName"].(string)
-		if strings.TrimSpace(destName) != "" {
-			cleanName = sanitizeAttachmentFilename(destName)
-		}
-		outPath := uniqueDestPath(destDir, cleanName)
 		raw, err := os.ReadFile(cachedPath)
 		if err != nil {
 			return nil, err
@@ -1727,6 +1718,30 @@ func sanitizeAttachmentFilename(name string) string {
 		return "attachment"
 	}
 	return s
+}
+
+// attachmentSaveTarget honours destPath, the file the user confirmed in a
+// save dialog (overwrite included); otherwise it picks a free name in destDir.
+func attachmentSaveTarget(p map[string]any, cleanName string) (string, error) {
+	if destPath, _ := p["destPath"].(string); strings.TrimSpace(destPath) != "" {
+		destPath = filepath.Clean(destPath)
+		if !filepath.IsAbs(destPath) {
+			return "", fmt.Errorf("destination path must be absolute")
+		}
+		return destPath, os.MkdirAll(filepath.Dir(destPath), 0o755)
+	}
+	destDir, _ := p["destDir"].(string)
+	destDir = expandUserDir(destDir)
+	if destDir == "" {
+		return "", fmt.Errorf("destination directory is required")
+	}
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return "", err
+	}
+	if destName, _ := p["destName"].(string); strings.TrimSpace(destName) != "" {
+		cleanName = sanitizeAttachmentFilename(destName)
+	}
+	return uniqueDestPath(destDir, cleanName), nil
 }
 
 func expandUserDir(raw string) string {
