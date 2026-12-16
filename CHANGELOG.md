@@ -2,7 +2,7 @@
 
 All notable changes to **Dux Mail** (`dux-mail`, formerly **DankMail** — `dmail` daemon, `dmail mcp` server, Quickshell UI, and the **Dux Mail** `dankmailUnread` Dux Shell companion) are documented in this file.
 
-## [Unreleased]
+## [0.9.0] - 2026-12-15
 
 ### Added — Easier Attachments: Desktop File Chooser, Drag and Drop, Paste
 - **Desktop portal file chooser (`files.pick`, `files.saveAs`, `core/cmd/dmail/handlers_attach.go`):** The attach button (composer and quick reply), "Save as…" on an attachment and the OAuth JSON pickers now ask `org.freedesktop.portal.FileChooser` through `dux-go/portal`, so they open the desktop's chooser (Dux Files when it is the FileChooser backend, otherwise GTK/KDE) with sorting, preview and bookmarks. Without a portal the built-in picker opens as before. "Save as…" writes to the exact file confirmed in the save dialog (`attachments.saveAs` accepts `destPath`).
@@ -10,7 +10,7 @@ All notable changes to **Dux Mail** (`dux-mail`, formerly **DankMail** — `dmai
 - **Paste screenshots and copied files (`clipboard.attach`):** `Ctrl+V` in the message body attaches files copied in a file manager (`x-special/gnome-copied-files`, `text/uri-list`) or an image on the clipboard (PNG/JPEG/WebP, saved as "Screenshot YYYY-MM-DD HH.MM.SS" in `~/.cache/duxmail/pasted`, `0600`, kept 30 days). Ordinary text pastes as before. The clipboard is read with `dux-go/wlclipboard` (Wayland data-control), no `wl-paste` needed.
 
 ### Changed
-- Go toolchain requirement raised to 1.27 (for `github.com/duxlabs-dev/dux-go`).
+- Go toolchain requirement raised to 1.27 (for `github.com/duxlabs-dev/dux-go`); the AUR recipes now build-depend on `go>=2:1.27`.
 
 ## [0.8.4] - 2026-12-12
 
