@@ -2,6 +2,12 @@
 
 All notable changes to **Dux Mail** (`dux-mail`, formerly **DankMail** — `dmail` daemon, `dmail mcp` server, Quickshell UI, and the **Dux Mail** `dankmailUnread` Dux Shell companion) are documented in this file.
 
+## [0.9.1] - 2026-12-17
+
+### Fixed — Recipient Validation & Quick Forward Focus
+- **Quick-forward recipient validation (`quickshell/Common/Recipients.js`, `TriageWindow.qml`):** Picking a contact suggestion in Quick Forward no longer appends a trailing `", "` while keeping focus in the recipient field (which invited typing the note into `To`), moving focus directly to the note box instead. Before queueing a forward, `Recipients.parseRecipientList` validates every comma/semicolon-separated address and displays an inline localized error (`Invalid recipient address: %1`) instead of letting malformed text reach Gmail's API (`400 Invalid To header`).
+- **Daemon recipient validation (`core/cmd/dmail/handlers.go`):** `ops.compose` and `ops.forward` now validate `To`/`Cc`/`Bcc` addresses via `net/mail.ParseAddress` (and reject header-breaking newlines or dotless domains) before downloading attachments or enqueueing a `PendingOp`.
+
 ## [0.9.0] - 2026-12-15
 
 ### Added — Easier Attachments: Desktop File Chooser, Drag and Drop, Paste
