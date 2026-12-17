@@ -69,3 +69,30 @@ func TestForwardAttachmentsCachesEveryFile(t *testing.T) {
 		t.Fatal("expected an error for an attachment without payload")
 	}
 }
+
+func TestValidateRecipientAddresses(t *testing.T) {
+	valid := [][]string{
+		{"guadalupe.delgado@udg.mx"},
+		{"Guadalupe Delgado <guadalupe.delgado@udg.mx>", "ok+tag@sub.example.org"},
+	}
+	for _, list := range valid {
+		if err := validateRecipientAddresses(list); err != nil {
+			t.Errorf("validateRecipientAddresses(%q) unexpected error: %v", list, err)
+		}
+	}
+
+	invalid := [][]string{
+		{"guadalupe.delgado@udgvirtual.udg.mx", "Lupita me registras en esta actividad?"},
+		{"not-an-email"},
+		{"user@localhost"},
+		{"user@.example.org"},
+		{"user@example..org"},
+		{"user@example.org\r\nBcc: evil@example.org"},
+		{""},
+	}
+	for _, list := range invalid {
+		if err := validateRecipientAddresses(list); err == nil {
+			t.Errorf("validateRecipientAddresses(%q) expected error, got nil", list)
+		}
+	}
+}

@@ -259,7 +259,8 @@
     "Sending…": "Enviando…",
     "With 1 attachment": "Com 1 anexo",
     "With %1 attachments": "Com %1 anexos",
-    "Without attachments": "Sem anexos"
+    "Without attachments": "Sem anexos",
+    "Invalid recipient address: %1": "Endereço de destinatário inválido: %1"
   },
   "preview footer": {
     "Plain-text preview — open in web for the full message.": "Prévia em texto puro — abra na web para ver a mensagem completa."

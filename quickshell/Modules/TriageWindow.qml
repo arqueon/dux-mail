@@ -12,6 +12,7 @@ import "../Common/Selection.js" as Selection
 import "../Common/Senders.js" as Senders
 import "../Common/PreviewView.js" as PreviewView
 import "../Common/AttachInput.js" as AttachInput
+import "../Common/Recipients.js" as Recipients
 
 // Main triage window: unified thread list (left) + plain-text preview
 // (right). Everything here is a view over the daemon: actions enqueue
@@ -3968,16 +3969,21 @@ FloatingWindow {
                         }
 
                         function addSuggestion(email) {
-                            const parts = forwardToInput.text.split(",");
-                            parts[parts.length - 1] = email.trim();
-                            forwardToInput.text = parts.map(s => s.trim()).filter(s => s !== "").join(", ") + ", ";
+                            forwardToInput.text = Recipients.appendSuggestion(forwardToInput.text, email);
                             suggestions = [];
-                            forwardToInput.forceActiveFocus();
+                            error = "";
+                            forwardNote.forceActiveFocus();
                         }
 
                         function send() {
                             const t = DankMailService.currentThread;
-                            const to = forwardToInput.text.split(",").map(s => s.trim()).filter(s => s !== "");
+                            const parsed = Recipients.parseRecipientList(forwardToInput.text);
+                            if (parsed.invalid.length > 0) {
+                                error = I18n.tr("Invalid recipient address: %1", "quick forward").arg(parsed.invalid[0]);
+                                forwardToInput.forceActiveFocus();
+                                return;
+                            }
+                            const to = parsed.valid;
                             if (!t || to.length === 0 || sending)
                                 return;
                             sending = true;
@@ -4007,10 +4013,15 @@ FloatingWindow {
                                 Layout.preferredHeight: 40
                                 iconName: "forward_to_inbox"
                                 placeholderText: I18n.tr("Forward to… (comma-separated)", "quick forward")
-                                onTextChanged: forwardSuggestDebounce.restart()
+                                onTextChanged: {
+                                    forwardArea.error = "";
+                                    forwardSuggestDebounce.restart();
+                                }
                                 onAccepted: {
                                     if (forwardArea.suggestions.length > 0)
                                         forwardArea.addSuggestion(forwardArea.suggestions[0].email);
+                                    else
+                                        forwardNote.forceActiveFocus();
                                 }
 
                                 Timer {
