@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../../quickshell/Common/BodyFormatter.js'), 'utf8');
-const {format, safeUrl, unwrapUrl, extractLinks, sanitizeDraftHtml, stripSoftBreaks} = vm.runInNewContext(source.replace(/^\.pragma library\s*/, '') + '\n({format, safeUrl, unwrapUrl, extractLinks, sanitizeDraftHtml, stripSoftBreaks})');
+const {format, formatBlocks, splitHtmlBlocks, formatPlainBlocks, safeUrl, unwrapUrl, extractLinks, sanitizeDraftHtml, stripSoftBreaks} = vm.runInNewContext(source.replace(/^\.pragma library\s*/, '') + '\n({format, formatBlocks, splitHtmlBlocks, formatPlainBlocks, safeUrl, unwrapUrl, extractLinks, sanitizeDraftHtml, stripSoftBreaks})');
 test('distilled headings, paragraphs, lists, quotes, code and tables retain structure', () => {
  const html = format('# Heading\r\n\r\nFirst line\r\nsecond line\n\n- one\n- two\n\n2. second\n3. third\n\n> quoted\n>> nested\n\n```js\n<a> & code\n```\n\n| A | B |\n| --- | --- |\n| **bold** | value |');
  for (const term of ['<b>Heading</b>', 'First line<br>second line', '<ul><li>one</li><li>two</li></ul>', '<ol start="2">', '<blockquote', '&lt;a&gt; &amp; code', '<table', '<th>A</th>', '<td><b>bold</b></td>']) assert.ok(html.includes(term), term);
@@ -118,4 +118,34 @@ test('stripSoftBreaks, heading sizing, and GFM task lists render cleanly', () =>
  assert.ok(html.includes('font-size:118%'), html);
  assert.ok(html.includes('☑ Done'), html);
  assert.ok(html.includes('☐ Pending'), html);
+});
+
+test('double backticks, short table separators, pre-wrap sanitize, and chunked formatBlocks/splitHtmlBlocks', () => {
+ const md = 'Use ``foo`bar`` and **wrapped\nbold**.\n\n| K | V |\n| - | - |\n| a | b |\n';
+ const html = format(md, {markdownItalics: true});
+ assert.ok(html.includes('<code>foo`bar</code>'), html);
+ assert.ok(html.includes('<b>wrapped<br>bold</b>'), html);
+ assert.ok(html.includes('<table'), html);
+
+ // Large Markdown splits into multiple chunks well below Qt largeTextSizeThreshold (10,000)
+ const bigParts = [];
+ for (let s = 0; s < 12; s++) {
+  bigParts.push('## Section ' + s + '\n\n' + ('Lorem ipsum dolor sit amet consectetur adipiscing elit. '.repeat(25)) + '\n\n| Col1 | Col2 |\n|---|---|\n| r1 | v1 |\n| r2 | v2 |\n');
+ }
+ const bigMd = bigParts.join('\n\n');
+ const blocks = formatBlocks(bigMd, {markdownItalics: true});
+ assert.ok(blocks.length >= 12, 'expected >=12 chunks, got ' + blocks.length);
+ for (const b of blocks) {
+  assert.ok(b.length < 8500, 'chunk too large: ' + b.length);
+ }
+ assert.equal(blocks.join(''), format(bigMd, {markdownItalics: true}));
+
+ // Large HTML splits at top-level block boundaries and injects pre-wrap
+ const bigHtml = '<div>' + '<p>' + 'Hello world '.repeat(200) + '</p>'.repeat(1) + '<pre>long_code()</pre>' + '<p>' + 'More text '.repeat(200) + '</p></div>';
+ const htmlBlocks = splitHtmlBlocks(bigHtml, 1500);
+ assert.ok(htmlBlocks.length >= 2, 'expected >=2 HTML chunks, got ' + htmlBlocks.length);
+ assert.ok(htmlBlocks.some(c => c.includes('white-space:pre-wrap')), htmlBlocks.join('\n'));
+
+ const plainBlocks = formatPlainBlocks('line\n'.repeat(1000), 1200);
+ assert.ok(plainBlocks.length >= 4);
 });

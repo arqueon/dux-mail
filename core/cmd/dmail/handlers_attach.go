@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +32,7 @@ const (
 	pickTimeout       = 30 * time.Minute
 	pastedMaxAge      = 30 * 24 * time.Hour
 	maxCopyImageBytes = 50 << 20
+	maxPDFTextBytes   = 2 << 20
 	mimeGnomeCopied   = "x-special/gnome-copied-files"
 	mimeURIList       = "text/uri-list"
 )
@@ -108,6 +110,31 @@ func (d *daemon) registerAttachIPC(srv *ipc.Server) {
 			return nil, err
 		}
 		return map[string]any{"mime": mimeType, "bytes": len(data)}, nil
+	})
+
+	srv.Register("attachment.extractPdfText", func(ctx context.Context, p map[string]any) (any, error) {
+		targetPath, err := d.resolvePreviewPath(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		page := 0
+		if rawPage, ok := p["page"]; ok {
+			if n, perr := intParam(p, "page"); perr == nil && n > 0 {
+				page = n
+			} else if rawPage != nil {
+				switch v := rawPage.(type) {
+				case float64:
+					if v > 0 {
+						page = int(v)
+					}
+				}
+			}
+		}
+		txt, truncated, err := extractPDFText(ctx, targetPath, page)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"text": txt, "truncated": truncated}, nil
 	})
 }
 
@@ -340,4 +367,32 @@ func writeClipboardDefault(ctx context.Context, data []byte, mimeType string) er
 		}
 	}
 	return fmt.Errorf("no clipboard tool available (install dms or wl-copy)")
+}
+
+// extractPDFText extracts selectable text from a PDF via poppler's pdftotext.
+// page == 0 extracts all pages; page >= 1 extracts that 1-based page only.
+func extractPDFText(ctx context.Context, pdfPath string, page int) (string, bool, error) {
+	tool, err := exec.LookPath("pdftotext")
+	if err != nil || tool == "" {
+		return "", false, fmt.Errorf("pdftotext is not installed")
+	}
+	ectx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	args := []string{"-enc", "UTF-8", "-nopgbrk"}
+	if page > 0 {
+		p := strconv.Itoa(page)
+		args = append(args, "-f", p, "-l", p)
+	}
+	args = append(args, pdfPath, "-")
+	cmd := exec.CommandContext(ectx, tool, args...)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", false, fmt.Errorf("extract pdf text: %w", err)
+	}
+	truncated := false
+	if len(out) > maxPDFTextBytes {
+		out = out[:maxPDFTextBytes]
+		truncated = true
+	}
+	return strings.TrimSpace(string(out)), truncated, nil
 }

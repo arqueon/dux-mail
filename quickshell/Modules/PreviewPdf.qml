@@ -166,32 +166,55 @@ Item {
     function copyCurrentPageText() {
         if (pdfDoc.status !== PdfDocument.Ready || pdfDoc.pageCount <= 0)
             return;
-        const sel = pdfDoc.getAllText(currentPage);
-        const txt = sel && sel.text ? String(sel.text).trim() : "";
-        if (txt === "") {
-            copiedNotice(I18n.tr("No selectable text on this page", "attachment preview"));
-            return;
-        }
-        DankMailService.copyText(txt);
-        copiedNotice(I18n.tr("Copied page %1", "attachment preview").arg(currentPage + 1));
+        const pageNum = currentPage + 1;
+        const localPath = Paths.strip(source);
+        DankMailService.extractPdfText(localPath, pageNum, resp => {
+            if (!root)
+                return;
+            if (resp && !resp.error && resp.result) {
+                const txt = String(resp.result.text || "").trim();
+                if (txt === "") {
+                    root.copiedNotice(I18n.tr("No selectable text on this page", "attachment preview"));
+                    return;
+                }
+                DankMailService.copyText(txt);
+                root.copiedNotice(I18n.tr("Copied page %1", "attachment preview").arg(pageNum));
+                return;
+            }
+            // Fallback when pdftotext is unavailable: select current page in Qt PDF view.
+            root.selectAll();
+            const fallback = root.findActiveSelectionText();
+            if (fallback !== "") {
+                DankMailService.copyText(fallback);
+                root.clearSelection();
+                root.copiedNotice(I18n.tr("Copied page %1", "attachment preview").arg(pageNum));
+            } else {
+                root.copiedNotice(I18n.tr("No selectable text on this page", "attachment preview"));
+            }
+        });
     }
 
     function copyAllText() {
         if (pdfDoc.status !== PdfDocument.Ready || pdfDoc.pageCount <= 0)
             return;
-        const parts = [];
-        for (let p = 0; p < pdfDoc.pageCount; p++) {
-            const sel = pdfDoc.getAllText(p);
-            const txt = sel && sel.text ? String(sel.text).trim() : "";
-            if (txt !== "")
-                parts.push(txt);
-        }
-        if (parts.length === 0) {
-            copiedNotice(I18n.tr("No selectable text in this PDF", "attachment preview"));
-            return;
-        }
-        DankMailService.copyText(parts.join("\n\n"));
-        copiedNotice(I18n.tr("Copied all text", "attachment preview"));
+        const localPath = Paths.strip(source);
+        DankMailService.extractPdfText(localPath, 0, resp => {
+            if (!root)
+                return;
+            if (resp && !resp.error && resp.result) {
+                const txt = String(resp.result.text || "").trim();
+                if (txt === "") {
+                    root.copiedNotice(I18n.tr("No selectable text in this PDF", "attachment preview"));
+                    return;
+                }
+                DankMailService.copyText(txt);
+                root.copiedNotice(resp.result.truncated
+                    ? I18n.tr("Copied text (first 2 MB)", "attachment preview")
+                    : I18n.tr("Copied all text", "attachment preview"));
+                return;
+            }
+            root.copyCurrentPageText();
+        });
     }
 
     function copySelectionOrAll() {

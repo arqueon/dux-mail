@@ -311,7 +311,7 @@ function inline(text, color, linkLabel, markdownItalics, monoFont) {
     const codeOpen = monoFont ? '<code style="font-family:\'' + monoFont + '\'">' : "<code>";
     const emphasis = value => escapeHtml(softenRuns(value))
         .replace(/\*\*\*([^*\n]+)\*\*\*/g, "<b><i>$1</i></b>")
-        .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+        .replace(/\*\*([^*\n]+(?:\n[^*\n]+)?)\*\*/g, "<b>$1</b>")
         .replace(/(^|[\s(«"'])__([^_\n]+)__(?=$|[\s.,!?:;)»"'])/g, "$1<b>$2</b>")
         .replace(/~~([^~\n]+)~~/g, "<s>$1</s>")
         .replace(/(^|[\s(«"'])\*([^*\n]+?)\s*\*(?=$|[\s.,!?:;)»"'])/g, "$1<" + singleStarTag + ">$2</" + singleStarTag + ">")
@@ -325,6 +325,10 @@ function inline(text, color, linkLabel, markdownItalics, monoFont) {
             : emphasis(label);
     };
     let s = text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+    s = s.replace(/``([\s\S]*?)``/g, (m, code) => {
+        const cleaned = code.replace(/^ | $/g, "");
+        return cleaned !== "" ? put(codeOpen + escapeHtml(softenRuns(cleaned)) + '</code>') : m;
+    });
     s = s.replace(/`([^`\n]+)`/g, (m, code) => put(codeOpen + escapeHtml(softenRuns(code)) + '</code>'));
     s = s.replace(/!\[([^\]]*)\]\(\s*data:[^)\s]*\)?/gi, (m, alt) => alt.trim() ? put(escapeHtml(alt.trim())) : "");
     s = s.replace(/\[image:\s*([^\]]+)\]/gi, (m, alt) => put(codeOpen + '[' + escapeHtml(alt.trim()) + ']' + '</code>'));
@@ -345,7 +349,11 @@ function inline(text, color, linkLabel, markdownItalics, monoFont) {
     return s;
 }
 
-function format(text, options) {
+// formatBlocks renders distilled email text or Markdown into an array of HTML
+// chunks, keeping each chunk well below Qt Quick's QQuickTextEdit
+// largeTextSizeThreshold (10,000 chars) and isolating tables/code blocks so
+// QTextDocument viewport culling never skips sections on large drafts/emails.
+function formatBlocks(text, options) {
     options = options || {};
     const safeHex = (value, fallback) => /^#[0-9a-f]{3,8}$/i.test(String(value)) ? String(value) : fallback;
     const color = safeHex(options.linkColor, "#517cbb");
@@ -357,17 +365,55 @@ function format(text, options) {
     const monoFont = (typeof options.monoFont === "string" && options.monoFont !== "" && /^['A-Za-z0-9 ,\-]{1,64}$/.test(options.monoFont)) ? options.monoFont : "";
     const monoSizeRaw = Number(options.monoSize);
     const monoSize = (monoSizeRaw >= 8 && monoSizeRaw <= 32) ? Math.round(monoSizeRaw) : 0;
+    const maxChunkPlain = Math.max(800, Number(options.maxChunkChars) || 2600);
+    const maxChunkHtml = maxChunkPlain * 2;
     const render = value => inline(value, color, options.linkLabel || "Link", !!options.markdownItalics, monoFont);
     const lines = normalizePlainEmail(text).split("\n");
     const cells = line => line.trim().replace(/^\||\|$/g, "").split("|").map(value => value.trim());
-    const tableSeparator = line => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+    const tableSeparator = line => /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)+\|?\s*$/.test(line);
     const listMatch = line => line.match(/^(\s*)(?:([-+*])|(\d+)[.)])\s+(.+)$/);
     const isBlockStart = (idx) => {
         const l = lines[idx];
         return /^\s*(?:>|```|#{1,6}\s|[-+*]\s|\d+[.)]\s|[-*_]{3,}\s*$)/.test(l)
             || (idx + 1 < lines.length && l.includes('|') && tableSeparator(lines[idx + 1]));
     };
-    let html = "";
+
+    const chunks = [];
+    let curHtml = "";
+    let curPlain = 0;
+    const flush = () => {
+        if (curHtml !== "") {
+            chunks.push(curHtml);
+            curHtml = "";
+            curPlain = 0;
+        }
+    };
+    const pushProse = (blockHtml, plainLen, breakBefore) => {
+        if (!blockHtml)
+            return;
+        if (curHtml !== "" && (breakBefore && curPlain >= 700
+                || curPlain + plainLen > maxChunkPlain
+                || curHtml.length + blockHtml.length > maxChunkHtml)) {
+            flush();
+        }
+        curHtml += blockHtml;
+        curPlain += plainLen;
+        if (curPlain >= maxChunkPlain || curHtml.length >= maxChunkHtml)
+            flush();
+    };
+    const pushIsolated = (blockHtml) => {
+        if (!blockHtml)
+            return;
+        flush();
+        chunks.push(blockHtml);
+    };
+
+    const preOpen = '<pre style="white-space:pre-wrap; margin-top:8px; margin-bottom:8px'
+        + (codeBg ? '; background-color:' + codeBg : '')
+        + (monoFont ? '; font-family:\'' + monoFont + '\'' : '')
+        + (monoSize ? '; font-size:' + monoSize + 'px' : '')
+        + '">';
+
     let i = 0;
     const parseList = () => {
         const first = listMatch(lines[i]);
@@ -422,23 +468,38 @@ function format(text, options) {
             // pre-wrap keeps the line structure while letting content wrap:
             // without it, Qt treats <pre> as non-wrapping and long lines
             // overflow the pane (verified empirically against Qt 6.12).
-            html += '<pre style="white-space:pre-wrap; margin-top:8px; margin-bottom:8px'
-                + (codeBg ? '; background-color:' + codeBg : '')
-                + (monoFont ? '; font-family:\'' + monoFont + '\'' : '')
-                + (monoSize ? '; font-size:' + monoSize + 'px' : '')
-                + '">' + escapeHtml(softenRuns(code.join("\n"))) + '</pre>';
+            const fullCode = code.join("\n");
+            if (fullCode.length <= 3200) {
+                pushIsolated(preOpen + escapeHtml(softenRuns(fullCode)) + '</pre>');
+            } else {
+                let seg = [];
+                let segLen = 0;
+                for (let ci = 0; ci < code.length; ci++) {
+                    if (seg.length > 0 && segLen + code[ci].length + 1 > 3000) {
+                        pushIsolated(preOpen + escapeHtml(softenRuns(seg.join("\n"))) + '</pre>');
+                        seg = [];
+                        segLen = 0;
+                    }
+                    seg.push(code[ci]);
+                    segLen += code[ci].length + 1;
+                }
+                if (seg.length > 0)
+                    pushIsolated(preOpen + escapeHtml(softenRuns(seg.join("\n"))) + '</pre>');
+            }
             continue;
         }
         if (/^\s*>/.test(line)) {
             const quoted = [];
             while (i < lines.length && /^\s*>/.test(lines[i])) quoted.push(lines[i++].replace(/^\s*> ?/, ""));
+            const qText = quoted.join("\n");
             // Bound nesting, even for hostile or malformed message text.
             const depth = options.depth || 0;
             // Each nesting level indents a bit further so reply chains
             // read as a staircase.
-            html += '<blockquote style="margin-left:' + (16 + depth * 8) + 'px; margin-top:8px; margin-bottom:8px"><font color="' + quoteColor + '">' + (depth < 5
-                ? format(quoted.join("\n"), {linkColor: color, quoteColor: quoteColor, linkLabel: options.linkLabel, markdownItalics: options.markdownItalics, depth: depth + 1})
+            const bqHtml = '<blockquote style="margin-left:' + (16 + depth * 8) + 'px; margin-top:8px; margin-bottom:8px"><font color="' + quoteColor + '">' + (depth < 5
+                ? format(qText, {linkColor: color, quoteColor: quoteColor, linkLabel: options.linkLabel, markdownItalics: options.markdownItalics, depth: depth + 1})
                 : quoted.map(render).join('<br>')) + '</font></blockquote>';
+            pushProse(bqHtml, qText.length, false);
             continue;
         }
         const heading = line.match(/^\s*(#{1,6})\s+(.*)$/);
@@ -446,29 +507,65 @@ function format(text, options) {
             const level = heading[1].length;
             const inner = render(heading[2]);
             const sizePct = level === 1 ? "132%" : (level === 2 ? "118%" : (level === 3 ? "108%" : "100%"));
-            html += '<p style="margin-top:12px; margin-bottom:6px; font-size:' + sizePct + '"><b>'
+            const hHtml = '<p style="margin-top:12px; margin-bottom:6px; font-size:' + sizePct + '"><b>'
                 + (headingColor ? '<font color="' + headingColor + '">' : "")
                 + inner
                 + (headingColor ? '</font>' : "")
                 + '</b></p>';
+            pushProse(hHtml, heading[2].length, level <= 2);
             i++; continue;
         }
-        if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { html += '<hr>'; i++; continue; }
+        if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+            pushProse('<hr>', 4, false);
+            i++; continue;
+        }
         if (i + 1 < lines.length && line.includes('|') && tableSeparator(lines[i + 1])) {
             const header = cells(line);
             // Borderless tables with a tinted header row read cleaner than
             // the HTML4 default 1px grid.
             const thOpen = tableHeaderColor ? '<th bgcolor="' + tableHeaderColor + '">' : '<th>';
-            html += '<table border="0" cellspacing="0" cellpadding="6" width="100%"><tr>' + header.map(c => thOpen + render(c) + '</th>').join('') + '</tr>';
+            const headerRow = '<tr>' + header.map(c => thOpen + render(c) + '</th>').join('') + '</tr>';
+            const tableOpen = '<table border="0" cellspacing="0" cellpadding="6" width="100%">';
             i += 2;
+            const bodyRows = [];
             while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
-                const row = cells(lines[i++]);
-                html += '<tr>' + header.map((c, n) => '<td>' + render(row[n] || '') + '</td>').join('') + '</tr>';
+                const rawRow = lines[i++];
+                const row = cells(rawRow);
+                bodyRows.push({
+                    html: '<tr>' + header.map((c, n) => '<td>' + render(row[n] || '') + '</td>').join('') + '</tr>',
+                    plain: rawRow.length
+                });
             }
-            html += '</table>'; continue;
+            if (bodyRows.length === 0) {
+                pushIsolated(tableOpen + headerRow + '</table>');
+                continue;
+            }
+            let curRows = "";
+            let curRowPlain = line.length;
+            let rowCount = 0;
+            for (let ri = 0; ri < bodyRows.length; ri++) {
+                if (rowCount > 0 && (curRowPlain + bodyRows[ri].plain > maxChunkPlain || rowCount >= 30)) {
+                    pushIsolated(tableOpen + headerRow + curRows + '</table>');
+                    curRows = "";
+                    curRowPlain = line.length;
+                    rowCount = 0;
+                }
+                curRows += bodyRows[ri].html;
+                curRowPlain += bodyRows[ri].plain;
+                rowCount++;
+            }
+            if (curRows !== "")
+                pushIsolated(tableOpen + headerRow + curRows + '</table>');
+            continue;
         }
         if (listMatch(line)) {
-            html += parseList();
+            const startLine = i;
+            const listHtml = parseList();
+            const approxLen = lines.slice(startLine, i).join("\n").length;
+            if (approxLen > maxChunkPlain / 2)
+                pushIsolated(listHtml);
+            else
+                pushProse(listHtml, approxLen, false);
             continue;
         }
         const paragraph = [line];
@@ -476,9 +573,16 @@ function format(text, options) {
         while (i < lines.length && lines[i].trim() && !isBlockStart(i)) {
             paragraph.push(lines[i++]);
         }
-        html += '<p style="margin-top:0px; margin-bottom:10px; line-height:132%">' + render(paragraph.join("\n")) + '</p>';
+        const joined = paragraph.join("\n");
+        const pHtml = '<p style="margin-top:0px; margin-bottom:10px; line-height:132%">' + render(joined) + '</p>';
+        pushProse(pHtml, joined.length, false);
     }
-    return html;
+    flush();
+    return chunks;
+}
+
+function format(text, options) {
+    return formatBlocks(text, options).join("");
 }
 
 function extractLinks(text) {
@@ -514,5 +618,106 @@ function sanitizeDraftHtml(rawHtml) {
         const u = (q1 || q2 || q3 || "").trim();
         return safeUrl(u) ? 'href="' + escapeHtml(u) + '"' : 'href="#"';
     });
+    // Ensure <pre> blocks wrap long lines in Qt RichText rather than overflowing.
+    s = s.replace(/<pre\b([^>]*)>/gi, (m, attrs) => {
+        if (/white-space\s*:/i.test(attrs))
+            return m;
+        if (/\bstyle\s*=\s*"/i.test(attrs))
+            return '<pre' + attrs.replace(/\bstyle\s*=\s*"/i, 'style="white-space:pre-wrap; ') + '>';
+        return '<pre' + attrs + ' style="white-space:pre-wrap;">';
+    });
     return s;
+}
+
+// splitHtmlBlocks sanitizes an HTML draft and splits large documents at safe
+// top-level block boundaries so each TextEdit stays well below Qt's
+// largeTextSizeThreshold (10,000 chars).
+function splitHtmlBlocks(rawHtml, maxChunkChars) {
+    let s = sanitizeDraftHtml(rawHtml).trim();
+    if (s === "")
+        return [];
+    const limit = Math.max(1200, Number(maxChunkChars) || 3600);
+    if (s.length <= limit)
+        return [s];
+
+    s = s.replace(/<!doctype[^>]*>/gi, "")
+        .replace(/<\s*head\b[^>]*>[\s\S]*?<\s*\/\s*head\s*>/gi, "")
+        .replace(/<\s*\/?\s*(?:html|body)\b[^>]*>/gi, "")
+        .trim();
+
+    // Unwrap a single outer container <div>...</div> if it spans the entire body.
+    const outerDiv = s.match(/^<div\b[^>]*>([\s\S]*)<\/div>$/i);
+    if (outerDiv) {
+        let d = 0;
+        let wrapsAll = true;
+        const inner = outerDiv[1];
+        const reDiv = /<(\/?)div\b[^>]*>/gi;
+        let dm;
+        while ((dm = reDiv.exec(inner)) !== null) {
+            if (dm[1]) d--; else d++;
+            if (d < 0) { wrapsAll = false; break; }
+        }
+        if (wrapsAll && d === 0)
+            s = inner.trim();
+    }
+
+    const containers = { table: 1, ul: 1, ol: 1, blockquote: 1, pre: 1, div: 1, section: 1, article: 1 };
+    const splitAfter = { p: 1, div: 1, table: 1, pre: 1, ul: 1, ol: 1, blockquote: 1, h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, section: 1, article: 1 };
+    const chunks = [];
+    let chunkStart = 0;
+    let depth = 0;
+    const tagRe = /<(\/?)([a-z0-9]+)\b[^>]*?(\/?)>/gi;
+    let m;
+    while ((m = tagRe.exec(s)) !== null) {
+        const closing = m[1] === "/";
+        const name = m[2].toLowerCase();
+        const selfClose = m[3] === "/";
+        if (!selfClose && containers[name]) {
+            if (closing)
+                depth = Math.max(0, depth - 1);
+            else
+                depth++;
+        }
+        const atBoundary = depth === 0 && ((closing && splitAfter[name]) || name === "hr");
+        if (atBoundary) {
+            const end = m.index + m[0].length;
+            const curLen = end - chunkStart;
+            if (curLen >= limit || (closing && (name === "table" || name === "pre") && curLen >= 400)) {
+                const seg = s.slice(chunkStart, end).trim();
+                if (seg !== "")
+                    chunks.push(seg);
+                chunkStart = end;
+            }
+        }
+    }
+    const tail = s.slice(chunkStart).trim();
+    if (tail !== "")
+        chunks.push(tail);
+    return chunks.length > 0 ? chunks : [s];
+}
+
+function formatPlainBlocks(text, maxChunkChars) {
+    const raw = String(text || "").replace(/\r\n?/g, "\n");
+    if (raw === "")
+        return [];
+    const limit = Math.max(800, Number(maxChunkChars) || 3000);
+    const lines = raw.split("\n");
+    const chunks = [];
+    let cur = [];
+    let curLen = 0;
+    const flush = () => {
+        if (cur.length === 0)
+            return;
+        chunks.push('<pre style="white-space:pre-wrap; font-family:inherit; margin:0">' + escapeHtml(cur.join("\n")) + '</pre>');
+        cur = [];
+        curLen = 0;
+    };
+    for (let i = 0; i < lines.length; i++) {
+        if (cur.length > 0 && curLen + lines[i].length + 1 > limit)
+            flush();
+        cur.push(lines[i]);
+        curLen += lines[i].length + 1;
+    }
+    flush();
+    return chunks;
 }

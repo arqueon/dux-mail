@@ -216,6 +216,22 @@ Singleton {
         });
     }
 
+    function extractPdfText(path, page, callback) {
+        const target = String(path || "").trim();
+        if (target === "") {
+            if (callback)
+                callback({ "error": "empty pdf path" });
+            return;
+        }
+        const params = { "path": target };
+        if (page && Number(page) > 0)
+            params.page = Number(page);
+        sendRequest("attachment.extractPdfText", params, resp => {
+            if (callback)
+                callback(resp);
+        });
+    }
+
     function openExternalUrl(url) {
         if (!url || String(url).trim() === "")
             return;

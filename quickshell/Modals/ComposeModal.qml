@@ -7,6 +7,7 @@ import qs.Widgets
 import "../Common/AttachInput.js" as AttachInput
 import "../Common/BodyFormatter.js" as BodyFormatter
 import "../Common/Recipients.js" as Recipients
+import "../Modules"
 
 // Full composer and draft editor: sender-account selector, To/Cc/Bcc with
 // keyboard-navigable contact autocomplete, Subject, formatting + link
@@ -176,6 +177,8 @@ FloatingWindow {
         bodyInput.text = "";
         linkLabelInput.text = "";
         linkUrlInput.text = "";
+        bodyInputFlick.contentY = 0;
+        bodyPreview.resetScroll();
         _loading = false;
     }
 
@@ -663,59 +666,6 @@ FloatingWindow {
             }
         });
         previewContextMenu.openAt(bodyInput, mx, my, items);
-    }
-
-    function openPreviewContextMenu(mx, my) {
-        const rawLink = bodyPreview.linkAt(mx, my) || "";
-        const link = rawLink !== "" ? (BodyFormatter.unwrapUrl ? BodyFormatter.unwrapUrl(rawLink) : rawLink) : "";
-        const sel = BodyFormatter.stripSoftBreaks(bodyPreview.selectedText);
-        const items = [];
-        if (link !== "" && BodyFormatter.safeUrl(link)) {
-            items.push({
-                "label": I18n.tr("Open link", "context menu"),
-                "icon": "open_in_new",
-                "action": () => DankMailService.openExternalUrl(link)
-            });
-            items.push({
-                "label": I18n.tr("Copy link", "context menu"),
-                "icon": "link",
-                "sublabel": link,
-                "action": () => {
-                    DankMailService.copyText(link);
-                    modal.statusNotice = I18n.tr("Link copied", "context menu");
-                }
-            });
-            items.push({ "separator": true });
-        }
-        if (sel !== "") {
-            items.push({
-                "label": I18n.tr("Copy", "context menu"),
-                "icon": "content_copy",
-                "shortcut": "Ctrl+C",
-                "action": () => {
-                    DankMailService.copyText(sel);
-                    modal.statusNotice = I18n.tr("Copied selection", "attachment preview");
-                }
-            });
-        }
-        items.push({
-            "label": I18n.tr("Select all", "context menu"),
-            "icon": "select_all",
-            "shortcut": "Ctrl+A",
-            "action": () => {
-                bodyPreview.forceActiveFocus();
-                bodyPreview.selectAll();
-            }
-        });
-        items.push({
-            "label": I18n.tr("Copy all text", "context menu"),
-            "icon": "content_copy",
-            "action": () => {
-                DankMailService.copyText(bodyInput.text);
-                modal.statusNotice = I18n.tr("Copied all text", "attachment preview");
-            }
-        });
-        previewContextMenu.openAt(bodyPreview, mx, my, items);
     }
 
     function saveDraft(closeAfter, auto) {
@@ -1845,15 +1795,26 @@ FloatingWindow {
                 border.color: bodyInput.activeFocus ? Theme.primary : Theme.outlineLight
 
                 DankFlickable {
+                    id: bodyInputFlick
                     anchors.fill: parent
                     anchors.margins: Theme.spacingS
-                    contentHeight: Math.max(bodyInput.implicitHeight, parent.height - Theme.spacingS * 2)
+                    contentWidth: width
+                    contentHeight: Math.max(bodyInput.implicitHeight, height)
                     clip: true
+
+                    function ensureCursorVisible(r) {
+                        if (!r)
+                            return;
+                        if (contentY >= r.y)
+                            contentY = Math.max(0, r.y);
+                        else if (contentY + height <= r.y + r.height)
+                            contentY = Math.min(Math.max(0, contentHeight - height), r.y + r.height - height);
+                    }
 
                     TextEdit {
                         id: bodyInput
-                        width: parent.width
-                        height: Math.max(implicitHeight, parent.height)
+                        width: bodyInputFlick.width
+                        height: Math.max(implicitHeight, bodyInputFlick.height)
                         wrapMode: TextEdit.Wrap
                         textFormat: TextEdit.PlainText
                         selectByMouse: true
@@ -1862,6 +1823,10 @@ FloatingWindow {
                         selectedTextColor: Theme.surfaceText
                         font.family: modal.formatMode === "html" ? Theme.monoFontFamily : Theme.fontFamily
                         font.pixelSize: Theme.fontSizeMedium
+                        onCursorRectangleChanged: {
+                            if (activeFocus)
+                                bodyInputFlick.ensureCursorVisible(cursorRectangle);
+                        }
 
                         Keys.onPressed: event => {
                             if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ControlModifier)) {
@@ -1900,67 +1865,15 @@ FloatingWindow {
                 border.width: 1
                 border.color: Theme.outlineLight
 
-                DankFlickable {
+                RichBodyView {
+                    id: bodyPreview
                     anchors.fill: parent
-                    anchors.margins: Theme.spacingS
-                    contentHeight: Math.max(bodyPreview.implicitHeight, parent.height - Theme.spacingS * 2)
-                    clip: true
-
-                    TextEdit {
-                        id: bodyPreview
-                        width: parent.width
-                        readOnly: true
-                        selectByMouse: true
-                        persistentSelection: true
-                        wrapMode: TextEdit.Wrap
-                        textFormat: TextEdit.RichText
-                        color: Theme.surfaceText
-                        selectionColor: Theme.primarySelected
-                        selectedTextColor: Theme.surfaceText
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSizeMedium
-                        text: modal.formatMode === "html"
-                            ? BodyFormatter.sanitizeDraftHtml(bodyInput.text)
-                            : BodyFormatter.format(bodyInput.text, {
-                                linkColor: String(Theme.primary),
-                                quoteColor: String(Theme.surfaceTextMedium),
-                                linkLabel: I18n.tr("Link", "message body"),
-                                markdownItalics: true,
-                                headingColor: String(Theme.primary),
-                                codeBg: String(Theme.surfaceContainer),
-                                tableHeaderColor: String(Theme.surfaceContainerHigh),
-                                monoFont: String(Theme.monoFontFamily),
-                                monoSize: Theme.fontSizeSmall
-                            })
-                        onLinkActivated: link => {
-                            const clean = BodyFormatter.unwrapUrl ? BodyFormatter.unwrapUrl(link) : link;
-                            if (BodyFormatter.safeUrl(clean))
-                                DankMailService.openExternalUrl(clean);
-                        }
-
-                        Keys.onPressed: event => {
-                            if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_C) {
-                                const sel = BodyFormatter.stripSoftBreaks(bodyPreview.selectedText);
-                                if (sel !== "") {
-                                    DankMailService.copyText(sel);
-                                    event.accepted = true;
-                                }
-                            }
-                        }
-
-                        HoverHandler {
-                            cursorShape: bodyPreview.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            acceptedButtons: Qt.RightButton
-                            onPressed: mouse => {
-                                modal.openPreviewContextMenu(mouse.x, mouse.y);
-                                mouse.accepted = true;
-                            }
-                        }
-                    }
+                    contentPadding: Theme.spacingS
+                    formatMode: modal.formatMode === "html" ? "html" : "markdown"
+                    markdownItalics: true
+                    rawText: bodyInput.text
+                    onLinkActivated: link => DankMailService.openExternalUrl(link)
+                    onCopiedNotice: msg => modal.statusNotice = msg
                 }
             }
         }

@@ -3869,84 +3869,27 @@ FloatingWindow {
                         color: Theme.outlineLight
                     }
 
-                    // Rich formatted body of the selected message.
-                    DankFlickable {
-                        id: bodyFlick
+                    // Rich formatted body of the selected message (chunked via RichBodyView
+                    // so long emails never hit Qt Quick's QQuickTextEdit largeTextSizeThreshold).
+                    RichBodyView {
+                        id: bodyText
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        // A layout never shrinks a child below its implicit
-                        // width unless the minimum is explicit. The flickable's
-                        // implicit width is content-derived, so without this the
-                        // reading pane could not shrink with the window and the
-                        // editor overflowed the visible pane (clipping lines
-                        // mid-word at the window edge on narrow layouts).
                         Layout.minimumWidth: 0
-                        contentHeight: bodyText.implicitHeight + Theme.spacingL * 2
-                        clip: true
-
-                        TextEdit {
-                            id: bodyText
-                            // Fixed offset from the viewport's left edge —
-                            // never a centering anchor against the content
-                            // item, whose width can lag window resizes.
-                            x: Theme.spacingL
-                            y: Theme.spacingL
-                            width: Math.min(bodyFlick.width - Theme.spacingL * 2, 760)
-                            readOnly: true
-                            selectByMouse: true
-                            persistentSelection: true
-                            wrapMode: TextEdit.Wrap
-                            textFormat: TextEdit.RichText
-                            color: Theme.surfaceText
-                            selectionColor: Theme.primarySelected
-                            selectedTextColor: Theme.surfaceText
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeMedium
-                            text: {
-                                const message = window.previewMessage();
-                                return message ? window.formatBody(message.bodyText || "") : "";
-                            }
-                            onLinkActivated: link => window.openBodyLink(link)
-
-                            Keys.onPressed: event => {
-                                if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_A) {
-                                    bodyText.selectAll();
-                                    event.accepted = true;
-                                } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_C) {
-                                    const sel = BodyFormatter.stripSoftBreaks(bodyText.selectedText);
-                                    if (sel !== "") {
-                                        DankMailService.copyText(sel);
-                                        window.showToast(I18n.tr("Copied selection", "attachment preview"));
-                                        event.accepted = true;
-                                    }
-                                }
-                            }
-
-                            HoverHandler {
-                                id: bodyHoverHandler
-                                cursorShape: bodyText.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor
-                            }
-
-                            TapHandler {
-                                onTapped: eventPoint => {
-                                    if (bodyText.selectedText !== "")
-                                        return;
-                                    const target = bodyText.linkAt(eventPoint.position.x, eventPoint.position.y) || bodyText.hoveredLink;
-                                    if (target && target !== "")
-                                        window.openBodyLink(target);
-                                }
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                acceptedButtons: Qt.RightButton
-                                onPressed: mouse => {
-                                    const msg = window.previewMessage();
-                                    window.openRichTextContextMenu(bodyText, mouse.x, mouse.y, msg ? (msg.bodyText || "") : "");
-                                    mouse.accepted = true;
-                                }
-                            }
+                        contentPadding: Theme.spacingL
+                        maxContentWidth: 760
+                        formatMode: "markdown"
+                        markdownItalics: false
+                        documentKey: {
+                            const message = window.previewMessage();
+                            return message ? String(message.id || message.providerMessageId || "") : "";
                         }
+                        rawText: {
+                            const message = window.previewMessage();
+                            return message ? (message.bodyText || "") : "";
+                        }
+                        onLinkActivated: link => window.openBodyLink(link)
+                        onCopiedNotice: msg => window.showToast(msg)
                     }
 
                     // Quick reply: supports attachments, inline links, saving as draft, or expanding to full composer.
@@ -5541,80 +5484,35 @@ FloatingWindow {
                         color: Theme.outlineLight
                     }
 
-                    DankFlickable {
-                        id: draftBodyFlick
+                    RichBodyView {
+                        id: draftBodyPreview
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         Layout.minimumWidth: 0
-                        contentHeight: draftBodyPreview.implicitHeight + Theme.spacingL * 2
-                        clip: true
-
-                        TextEdit {
-                            id: draftBodyPreview
-                            x: Theme.spacingL
-                            y: Theme.spacingL
-                            width: Math.min(draftBodyFlick.width - Theme.spacingL * 2, 760)
-                            readOnly: true
-                            selectByMouse: true
-                            persistentSelection: true
-                            wrapMode: TextEdit.Wrap
-                            textFormat: TextEdit.RichText
-                            color: Theme.surfaceText
-                            selectionColor: Theme.primarySelected
-                            selectedTextColor: Theme.surfaceText
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSizeMedium
-                            text: {
-                                const d = DankMailService.currentDraft;
-                                if (!d)
-                                    return "";
-                                if (d.format === "html" || (d.htmlBody && d.htmlBody !== "" && (!d.body || d.body === "")))
-                                    return BodyFormatter.sanitizeDraftHtml(d.htmlBody || d.body || "");
-                                if (d.format === "plain")
-                                    return "<pre style=\"white-space:pre-wrap;font-family:inherit;\">" + BodyFormatter.escapeHtml(d.body || "") + "</pre>";
-                                return BodyFormatter.format(d.body || "", {
-                                    linkColor: String(Theme.primary),
-                                    quoteColor: String(Theme.surfaceTextMedium),
-                                    linkLabel: I18n.tr("Link", "message body"),
-                                    markdownItalics: true,
-                                    headingColor: String(Theme.primary),
-                                    codeBg: String(Theme.surfaceContainer),
-                                    tableHeaderColor: String(Theme.surfaceContainerHigh),
-                                    monoFont: String(Theme.monoFontFamily),
-                                    monoSize: Theme.fontSizeSmall
-                                });
-                            }
-                            onLinkActivated: link => window.openBodyLink(link)
-
-                            Keys.onPressed: event => {
-                                if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_A) {
-                                    draftBodyPreview.selectAll();
-                                    event.accepted = true;
-                                } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_C) {
-                                    const sel = BodyFormatter.stripSoftBreaks(draftBodyPreview.selectedText);
-                                    if (sel !== "") {
-                                        DankMailService.copyText(sel);
-                                        window.showToast(I18n.tr("Copied selection", "attachment preview"));
-                                        event.accepted = true;
-                                    }
-                                }
-                            }
-
-                            HoverHandler {
-                                cursorShape: draftBodyPreview.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                acceptedButtons: Qt.RightButton
-                                onPressed: mouse => {
-                                    const d = DankMailService.currentDraft;
-                                    const raw = d ? (d.body || d.htmlBody || "") : "";
-                                    window.openRichTextContextMenu(draftBodyPreview, mouse.x, mouse.y, raw);
-                                    mouse.accepted = true;
-                                }
-                            }
+                        contentPadding: Theme.spacingL
+                        maxContentWidth: 760
+                        markdownItalics: true
+                        documentKey: DankMailService.currentDraft ? String(DankMailService.currentDraft.id || "") : ""
+                        formatMode: {
+                            const d = DankMailService.currentDraft;
+                            if (!d)
+                                return "markdown";
+                            if (d.format === "html" || (d.htmlBody && d.htmlBody !== "" && (!d.body || d.body === "")))
+                                return "html";
+                            if (d.format === "plain")
+                                return "plain";
+                            return "markdown";
                         }
+                        rawText: {
+                            const d = DankMailService.currentDraft;
+                            if (!d)
+                                return "";
+                            if (d.format === "html" || (d.htmlBody && d.htmlBody !== "" && (!d.body || d.body === "")))
+                                return d.htmlBody || d.body || "";
+                            return d.body || "";
+                        }
+                        onLinkActivated: link => window.openBodyLink(link)
+                        onCopiedNotice: msg => window.showToast(msg)
                     }
                 }
 
