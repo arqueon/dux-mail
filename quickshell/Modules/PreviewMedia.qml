@@ -16,6 +16,17 @@ Item {
     property real volume: 0.8
     property bool muted: false
     property bool autoPlay: true
+    property var tooltipHost: null
+
+    function showTip(item, text) {
+        if (tooltipHost && typeof tooltipHost.show === "function")
+            tooltipHost.show(item, text, "bottom");
+    }
+
+    function hideTip(item) {
+        if (tooltipHost && typeof tooltipHost.hide === "function")
+            tooltipHost.hide(item);
+    }
 
     readonly property bool playing: player.playbackState === MediaPlayer.PlayingState
     readonly property int duration: player.duration
@@ -140,10 +151,13 @@ Item {
         spacing: Theme.spacingS
 
         DankActionButton {
+            id: playPauseBtn
             buttonSize: 30
             iconSize: 18
             iconName: root.playing ? "pause" : "play_arrow"
             onClicked: root.togglePlay()
+            onEntered: root.showTip(playPauseBtn, root.playing ? I18n.tr("Pause", "attachment preview") : I18n.tr("Play", "attachment preview"))
+            onExited: root.hideTip(playPauseBtn)
         }
 
         StyledText {
@@ -213,10 +227,13 @@ Item {
         }
 
         DankActionButton {
+            id: muteBtn
             buttonSize: 30
             iconSize: 18
             iconName: root.muted || root.volume <= 0 ? "volume_off" : "volume_up"
             onClicked: root.mutedEdited(!root.muted)
+            onEntered: root.showTip(muteBtn, root.muted ? I18n.tr("Unmute", "attachment preview") : I18n.tr("Mute", "attachment preview"))
+            onExited: root.hideTip(muteBtn)
         }
 
         Item {

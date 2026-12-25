@@ -8,6 +8,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 type relEntry struct {
@@ -81,6 +83,17 @@ func xmlAttrBoolDefaultTrue(se xml.StartElement, local string) bool {
 	return true
 }
 
+func truncationWarnings(inputTruncated, blocksCapped bool) []Warning {
+	var warnings []Warning
+	if inputTruncated {
+		warnings = append(warnings, Warning{Code: "input_truncated", Message: "Document truncated for preview."})
+	}
+	if blocksCapped {
+		warnings = append(warnings, Warning{Code: "blocks_capped", Message: "Block limit reached."})
+	}
+	return warnings
+}
+
 func skipElement(dec *xml.Decoder) error {
 	depth := 1
 	for depth > 0 {
@@ -128,15 +141,11 @@ func inspectDOCX(ctx context.Context, path string) (Result, error) {
 	}
 	p.flushList()
 
-	var warnings []Warning
-	if p.capped {
-		warnings = append(warnings, Warning{Code: "blocks_capped", Message: "Block limit reached."})
-	}
 	return Result{
 		Kind:      "document",
 		Size:      sz.fileSize,
 		Truncated: p.capped,
-		Warnings:  warnings,
+		Warnings:  truncationWarnings(false, p.capped),
 		Outline:   p.outline,
 		Blocks:    p.blocks,
 	}, nil
@@ -408,15 +417,29 @@ func (p *docxParser) parseRun(dec *xml.Decoder, href string) (Run, bool, *Block)
 		switch v := tok.(type) {
 		case xml.StartElement:
 			depth++
+			// Only w:r/w:rPr styles this run, not runs inside a text box.
+			runProp := depth == 3
 			switch v.Name.Local {
+			case "Fallback":
+				// The VML copy of a text box already read under mc:Choice.
+				_ = skipElement(dec)
+				depth--
 			case "b":
-				bold = xmlAttrBoolDefaultTrue(v, "val")
+				if runProp {
+					bold = xmlAttrBoolDefaultTrue(v, "val")
+				}
 			case "i":
-				italic = xmlAttrBoolDefaultTrue(v, "val")
+				if runProp {
+					italic = xmlAttrBoolDefaultTrue(v, "val")
+				}
 			case "u":
-				underline = xmlAttrBoolDefaultTrue(v, "val")
+				if runProp {
+					underline = xmlAttrBoolDefaultTrue(v, "val")
+				}
 			case "strike", "dstrike":
-				strike = xmlAttrBoolDefaultTrue(v, "val")
+				if runProp {
+					strike = xmlAttrBoolDefaultTrue(v, "val")
+				}
 			case "t":
 				inT = true
 			case "tab":
@@ -427,8 +450,6 @@ func (p *docxParser) parseRun(dec *xml.Decoder, href string) (Run, bool, *Block)
 				} else {
 					sb.WriteByte('\n')
 				}
-			case "lastRenderedPageBreak":
-				pb = true
 			case "blip":
 				if rid := xmlAttr(v, "embed"); rid != "" && img == nil {
 					img = p.extractImgRel(rid)
@@ -461,7 +482,7 @@ func (p *docxParser) extractImgRel(rid string) *Block {
 		return nil
 	}
 	member := resolveZipRel("word/document.xml", rel.Target)
-	data, err := p.sz.ReadEntry(member, maxImageBytes)
+	data, err := p.sz.ReadImage(member)
 	if err != nil {
 		return nil
 	}
@@ -661,7 +682,7 @@ func inspectODT(ctx context.Context, path string) (Result, error) {
 			}
 		}
 	}
-	return Result{Kind: "document", Size: sz.fileSize, Truncated: capped, Outline: outline, Blocks: blocks}, nil
+	return Result{Kind: "document", Size: sz.fileSize, Truncated: capped, Warnings: truncationWarnings(false, capped), Outline: outline, Blocks: blocks}, nil
 }
 
 func collectODTInline(dec *xml.Decoder, sz *safeZip, docPath string, imgCount *int) ([]Run, []Block) {
@@ -690,12 +711,15 @@ func collectODTInline(dec *xml.Decoder, sz *safeZip, docPath string, imgCount *i
 				runs = append(runs, Run{Text: "\t"})
 			case "line-break":
 				runs = append(runs, Run{Text: "\n"})
+			case "note", "annotation":
+				_ = skipElement(dec)
+				depth--
 			case "a":
 				hrefStack = append(hrefStack, sanitizeHref(xmlAttr(v, "href")))
 			case "image":
 				if *imgCount < maxEmbeddedImgs {
 					if href := xmlAttr(v, "href"); href != "" && !strings.Contains(href, "://") {
-						if d, err := sz.ReadEntry(href, maxImageBytes); err == nil {
+						if d, err := sz.ReadImage(href); err == nil {
 							if out, err := extractEmbeddedImage(docPath, href, d); err == nil {
 								*imgCount++
 								imgs = append(imgs, Block{Type: "image", Src: out, Alt: href})
@@ -767,7 +791,10 @@ func parseODTTable(dec *xml.Decoder) *Block {
 		case xml.StartElement:
 			depth++
 			if v.Name.Local == "table-row" {
-				row, _ := parseODSRow(dec)
+				row, _, err := parseODSRow(dec)
+				if err != nil {
+					break
+				}
 				depth--
 				if len(row) > 0 {
 					all = append(all, row)
@@ -822,8 +849,16 @@ func inspectRTF(path string) (Result, error) {
 	var curRuns []Run
 	var buf strings.Builder
 	pageNum, skipChars := 1, 0
+	var pendingHi rune
 	capped := false
+	flushPendingHi := func() {
+		if pendingHi != 0 {
+			buf.WriteRune(utf8.RuneError)
+			pendingHi = 0
+		}
+	}
 	flushRun := func() {
+		flushPendingHi()
 		if buf.Len() == 0 {
 			return
 		}
@@ -860,12 +895,19 @@ func inspectRTF(path string) (Result, error) {
 			}
 			nx := raw[i+1]
 			switch nx {
+			case '\n', '\r':
+				// Same as \par; TextEdit ends every paragraph this way.
+				i++
+				if !cur().skip {
+					flushPara()
+				}
 			case '\\', '{', '}':
 				i++
 				if !cur().skip {
 					if skipChars > 0 {
 						skipChars--
 					} else {
+						flushPendingHi()
 						buf.WriteByte(nx)
 					}
 				}
@@ -879,10 +921,13 @@ func inspectRTF(path string) (Result, error) {
 					if v, err := strconv.ParseUint(hexStr, 16, 8); err == nil && !cur().skip {
 						if skipChars > 0 {
 							skipChars--
-						} else if v >= 0x80 && v <= 0x9F {
-							buf.WriteRune(cp1252[v-0x80])
 						} else {
-							buf.WriteRune(rune(v))
+							flushPendingHi()
+							if v >= 0x80 && v <= 0x9F {
+								buf.WriteRune(cp1252[v-0x80])
+							} else {
+								buf.WriteRune(rune(v))
+							}
 						}
 					}
 				} else {
@@ -932,9 +977,13 @@ func inspectRTF(path string) (Result, error) {
 							capped = true
 						}
 					case "line":
+						flushPendingHi()
 						buf.WriteByte('\n')
-					case "tab":
+					case "tab", "cell":
+						flushPendingHi()
 						buf.WriteByte('\t')
+					case "row":
+						flushPara()
 					case "b":
 						flushRun()
 						cur().b = !hasP || param != 0
@@ -963,7 +1012,21 @@ func inspectRTF(path string) (Result, error) {
 							if cp < 0 {
 								cp += 65536
 							}
-							buf.WriteRune(rune(cp))
+							switch {
+							case cp >= 0xD800 && cp <= 0xDBFF:
+								flushPendingHi()
+								pendingHi = rune(cp)
+							case cp >= 0xDC00 && cp <= 0xDFFF:
+								if pendingHi != 0 {
+									buf.WriteRune(utf16.DecodeRune(pendingHi, rune(cp)))
+									pendingHi = 0
+								} else {
+									buf.WriteRune(utf8.RuneError)
+								}
+							default:
+								flushPendingHi()
+								buf.WriteRune(rune(cp))
+							}
 							skipChars = cur().uc
 						}
 					}
@@ -976,13 +1039,14 @@ func inspectRTF(path string) (Result, error) {
 				if skipChars > 0 {
 					skipChars--
 				} else {
+					flushPendingHi()
 					buf.WriteByte(ch)
 				}
 			}
 		}
 	}
 	flushPara()
-	return Result{Kind: "document", Size: fileSize, Truncated: truncated || capped, Blocks: blocks}, nil
+	return Result{Kind: "document", Size: fileSize, Truncated: truncated || capped, Warnings: truncationWarnings(truncated, capped), Blocks: blocks}, nil
 }
 
 // --- PPTX & ODP ---
@@ -1035,14 +1099,12 @@ func inspectPPTX(ctx context.Context, path string, opts Options) (Result, error)
 		}
 		sXML, err := sz.ReadXML(target)
 		if err != nil {
+			capped = true
 			continue
 		}
 		sRels := parseRels(sz, slideRelsPath(target))
 		title, blocks := parsePPTXSlide(sXML, sz, path, target, sRels, &imgCount)
 		notes := parsePPTXNotes(sz, target, sRels)
-		if title == "" {
-			title = fmt.Sprintf("Slide %d", i+1)
-		}
 		slides = append(slides, Slide{Index: i, Title: title, Blocks: blocks, Notes: notes})
 		outline = append(outline, OutlineItem{ID: fmt.Sprintf("slide-%d", i+1), Title: title, Level: 1, Target: i})
 	}
@@ -1110,7 +1172,7 @@ func parsePPTXSlide(data []byte, sz *safeZip, docPath, member string, rels map[s
 				if rid := xmlAttr(se, "embed"); rid != "" {
 					if rel, ok := rels[rid]; ok && !strings.EqualFold(rel.TargetMode, "External") {
 						im := resolveZipRel(member, rel.Target)
-						if d, err := sz.ReadEntry(im, maxImageBytes); err == nil {
+						if d, err := sz.ReadImage(im); err == nil {
 							if out, err := extractEmbeddedImage(docPath, im, d); err == nil {
 								*imgCount++
 								blocks = append(blocks, Block{Type: "image", Src: out, Alt: im})
@@ -1431,7 +1493,7 @@ func parseODPPage(dec *xml.Decoder, idx int, pageName string, sz *safeZip, docPa
 			case "image":
 				if !inNotes && *imgCount < maxSlideImgs {
 					if href := xmlAttr(v, "href"); href != "" && !strings.Contains(href, "://") {
-						if d, err := sz.ReadEntry(href, maxImageBytes); err == nil {
+						if d, err := sz.ReadImage(href); err == nil {
 							if out, err := extractEmbeddedImage(docPath, href, d); err == nil {
 								*imgCount++
 								blocks = append(blocks, Block{Type: "image", Src: out, Alt: href})
@@ -1451,11 +1513,7 @@ func parseODPPage(dec *xml.Decoder, idx int, pageName string, sz *safeZip, docPa
 		}
 	}
 	if title == "" {
-		if pageName != "" {
-			title = pageName
-		} else {
-			title = fmt.Sprintf("Slide %d", idx+1)
-		}
+		title = pageName
 	}
 	return Slide{Index: idx, Title: title, Blocks: blocks, Notes: strings.Join(notes, "\n")}
 }

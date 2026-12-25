@@ -68,6 +68,10 @@ function steppedZoom(zoom, direction) {
     return clampZoom(direction > 0 ? zoom * zoomStep : zoom / zoomStep);
 }
 
+function canZoom(zoom, direction) {
+    return steppedZoom(zoom, direction) !== zoom;
+}
+
 function normalizeAngle(angle) {
     return ((angle % 360) + 360) % 360;
 }
@@ -127,4 +131,138 @@ function runsToPlainText(runs) {
     if (!runs || runs.length === 0)
         return "";
     return runs.map(r => r.text || "").join("");
+}
+
+function cleanSelectedText(text) {
+    if (!text)
+        return "";
+    return String(text)
+        .replace(/\u200b/g, "")
+        .replace(/\u2029/g, "\n");
+}
+
+function sanitizeTsvCell(cell) {
+    return String(cell === null || cell === undefined ? "" : cell)
+        .replace(/\r\n|\r|\n/g, " ")
+        .replace(/\t/g, " ");
+}
+
+function rowToTSV(row) {
+    if (!row || !row.length)
+        return "";
+    const out = [];
+    for (let i = 0; i < row.length; i++)
+        out.push(sanitizeTsvCell(row[i]));
+    return out.join("\t");
+}
+
+function tableToTSV(columns, rows, defaultColPrefix) {
+    const lines = [];
+    const cols = columns || [];
+    const body = rows || [];
+    if (cols.length > 0) {
+        const prefix = defaultColPrefix || "Column";
+        const headers = [];
+        for (let i = 0; i < cols.length; i++) {
+            const c = cols[i];
+            const name = (typeof c === "string") ? c : (c && c.name ? c.name : `${prefix} ${i + 1}`);
+            headers.push(sanitizeTsvCell(name));
+        }
+        lines.push(headers.join("\t"));
+    }
+    for (let r = 0; r < body.length; r++)
+        lines.push(rowToTSV(body[r]));
+    return lines.join("\n");
+}
+
+function blocksToPlainText(blocks) {
+    if (!blocks || blocks.length === 0)
+        return "";
+    const parts = [];
+    for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        if (!b)
+            continue;
+        switch (b.type) {
+        case "heading":
+        case "paragraph":
+        case "blockquote": {
+            const txt = runsToPlainText(b.runs).trim();
+            if (txt !== "")
+                parts.push(b.type === "blockquote" ? txt.split("\n").map(l => "> " + l).join("\n") : txt);
+            break;
+        }
+        case "code": {
+            const code = String(b.text || "");
+            if (code !== "")
+                parts.push(code);
+            break;
+        }
+        case "list": {
+            const items = b.items || [];
+            const lines = [];
+            for (let j = 0; j < items.length; j++) {
+                const it = items[j];
+                const indent = "  ".repeat(Math.min(it.depth || 0, 6));
+                let marker = "•";
+                if (it.checked === true)
+                    marker = "[x]";
+                else if (it.checked === false)
+                    marker = "[ ]";
+                else if (it.ordered === true)
+                    marker = `${it.number || (j + 1)}.`;
+                else if (b.ordered === true)
+                    marker = `${j + 1}.`;
+                const text = runsToPlainText(it.runs).trim();
+                if (text !== "")
+                    lines.push(`${indent}${marker} ${text}`);
+            }
+            if (lines.length > 0)
+                parts.push(lines.join("\n"));
+            break;
+        }
+        case "table": {
+            const tsv = tableToTSV(b.headers || [], b.rows || []);
+            if (tsv !== "")
+                parts.push(tsv);
+            break;
+        }
+        case "thematic_break":
+            parts.push("---");
+            break;
+        default:
+            break;
+        }
+    }
+    return parts.join("\n\n");
+}
+
+function slideToPlainText(slide) {
+    if (!slide)
+        return "";
+    const parts = [];
+    const body = blocksToPlainText(slide.blocks || []);
+    if (body !== "")
+        parts.push(body);
+    const notes = String(slide.notes || "").trim();
+    if (notes !== "")
+        parts.push(notes);
+    return parts.join("\n\n");
+}
+
+function slidesToPlainText(slides, slideLabel) {
+    if (!slides || slides.length === 0)
+        return "";
+    const parts = [];
+    const prefix = slideLabel || "Slide";
+    for (let i = 0; i < slides.length; i++) {
+        const txt = slideToPlainText(slides[i]);
+        if (txt === "")
+            continue;
+        if (slides.length > 1)
+            parts.push(`--- ${prefix} ${i + 1} ---\n${txt}`);
+        else
+            parts.push(txt);
+    }
+    return parts.join("\n\n");
 }

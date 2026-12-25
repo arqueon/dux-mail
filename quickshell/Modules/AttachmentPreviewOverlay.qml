@@ -28,6 +28,7 @@ FocusScope {
     property string findQuery: ""
     property real mediaVolume: 0.8
     property bool mediaMuted: false
+    property int revision: 0
 
     readonly property string name: attachment?.filename ?? ""
     readonly property string mime: resolvedMime !== "" ? resolvedMime : (attachment?.mimeType ?? "")
@@ -38,12 +39,13 @@ FocusScope {
     readonly property real devicePixelRatio: Window.window?.devicePixelRatio ?? Screen.devicePixelRatio
     readonly property int rasterBucket: Math.min(4, Math.max(1, Math.ceil(zoom)))
 
-    readonly property var pageView: pages.item
-    readonly property var mediaView: mediaLoader.item
-    readonly property var textView: textLoader.item
-    readonly property var docView: docLoader.item
-    readonly property var tableView: tableLoader.item
-    readonly property var slidesView: slidesLoader.item
+    readonly property var pageView: previewContent.pageView
+    readonly property var mediaView: previewContent.mediaView
+    readonly property var textView: previewContent.textView
+    readonly property var docView: previewContent.docView
+    readonly property var tableView: previewContent.tableView
+    readonly property var slidesView: previewContent.slidesView
+    readonly property bool canCopyText: open && previewContent.canCopyText
 
     readonly property bool hasOutline: {
         if (effectiveKind === "pdf")
@@ -72,8 +74,8 @@ FocusScope {
             return I18n.tr("Media preview requires Qt Multimedia support", "attachment preview");
         if ((effectiveKind === "image" && !animatedImage && picture.status === Image.Error)
                 || (effectiveKind === "image" && animatedImage && animatedPicture.status === AnimatedImage.Error)
-                || (effectiveKind === "pdf" && (pages.status === Loader.Error || pageView?.failed))
-                || ((effectiveKind === "video" || effectiveKind === "audio") && (mediaLoader.status === Loader.Error || mediaView?.failed)))
+                || (effectiveKind === "pdf" && previewContent.pdfFailed)
+                || ((effectiveKind === "video" || effectiveKind === "audio") && previewContent.mediaFailed))
             return I18n.tr("Could not preview this file", "attachment preview");
         return "";
     }
@@ -82,6 +84,7 @@ FocusScope {
     signal openExternalRequested()
     signal saveRequested()
     signal stepAttachmentRequested(int delta)
+    signal copiedNotice(string message)
 
     visible: open
     opacity: open ? 1 : 0
@@ -168,8 +171,7 @@ FocusScope {
         if (!canSearch)
             return;
         findOpen = true;
-        findField.forceActiveFocus();
-        findField.selectAll();
+        findBar.focusField();
     }
 
     function closeFind() {
@@ -204,6 +206,16 @@ FocusScope {
         const shift = (event.modifiers & Qt.ShiftModifier) !== 0;
         const alt = (event.modifiers & Qt.AltModifier) !== 0;
 
+        if (ctrl && event.key === Qt.Key_A && canCopyText) {
+            previewContent.selectAll();
+            event.accepted = true;
+            return;
+        }
+        if (ctrl && event.key === Qt.Key_C && canCopyText) {
+            previewContent.copySelectionOrAll();
+            event.accepted = true;
+            return;
+        }
         if (ctrl && event.key === Qt.Key_F && canSearch) {
             openFind();
             event.accepted = true;
@@ -435,6 +447,28 @@ FocusScope {
             }
 
             DankActionButton {
+                id: ovSelectAllBtn
+                visible: overlay.canCopyText
+                buttonSize: 32
+                iconSize: 18
+                iconName: "select_all"
+                onClicked: previewContent.selectAll()
+                onEntered: overlay.showTip(ovSelectAllBtn, I18n.tr("Select all", "attachment preview"))
+                onExited: overlay.hideTip(ovSelectAllBtn)
+            }
+
+            DankActionButton {
+                id: ovCopyAllBtn
+                visible: overlay.canCopyText
+                buttonSize: 32
+                iconSize: 18
+                iconName: "content_copy"
+                onClicked: previewContent.copyAllText()
+                onEntered: overlay.showTip(ovCopyAllBtn, I18n.tr("Copy all text", "attachment preview"))
+                onExited: overlay.hideTip(ovCopyAllBtn)
+            }
+
+            DankActionButton {
                 id: ovOutlineBtn
                 visible: overlay.hasOutline
                 buttonSize: 32
@@ -500,7 +534,7 @@ FocusScope {
             }
         }
 
-        Rectangle {
+        PreviewFindBar {
             id: findBar
 
             visible: overlay.findOpen && overlay.canSearch
@@ -510,76 +544,15 @@ FocusScope {
             anchors.right: parent.right
             anchors.leftMargin: Theme.spacingM
             anchors.rightMargin: Theme.spacingM
-            height: visible ? 36 : 0
-            radius: Theme.cornerRadiusSmall
-            color: Theme.surfaceContainer
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: Theme.spacingS
-                anchors.rightMargin: Theme.spacingXS
-                spacing: Theme.spacingXS
-
-                DankIcon {
-                    name: "search"
-                    size: Theme.iconSizeSmall
-                    color: Theme.surfaceVariantText
-                }
-
-                TextInput {
-                    id: findField
-
-                    Layout.fillWidth: true
-                    text: overlay.findQuery
-                    color: Theme.surfaceText
-                    selectionColor: Theme.primarySelected
-                    selectedTextColor: Theme.surfaceText
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeSmall
-                    verticalAlignment: TextInput.AlignVCenter
-                    onTextChanged: overlay.findQuery = text
-                    Keys.onReturnPressed: event => {
-                        overlay.stepSearch((event.modifiers & Qt.ShiftModifier) ? -1 : 1);
-                        event.accepted = true;
-                    }
-                    Keys.onEscapePressed: event => {
-                        overlay.closeFind();
-                        event.accepted = true;
-                    }
-                }
-
-                StyledText {
-                    visible: overlay.findQuery !== ""
-                    text: overlay.activeMatchCount > 0
-                        ? `${Math.max(0, overlay.activeMatchIndex) + 1}/${overlay.activeMatchCount}`
-                        : I18n.tr("No matches", "attachment preview")
-                    color: Theme.surfaceVariantText
-                    font.pixelSize: Theme.fontSizeSmall
-                }
-
-                DankActionButton {
-                    buttonSize: 28
-                    iconSize: 16
-                    iconName: "keyboard_arrow_up"
-                    enabled: overlay.activeMatchCount > 0
-                    onClicked: overlay.stepSearch(-1)
-                }
-
-                DankActionButton {
-                    buttonSize: 28
-                    iconSize: 16
-                    iconName: "keyboard_arrow_down"
-                    enabled: overlay.activeMatchCount > 0
-                    onClicked: overlay.stepSearch(1)
-                }
-
-                DankActionButton {
-                    buttonSize: 28
-                    iconSize: 16
-                    iconName: "close"
-                    onClicked: overlay.closeFind()
-                }
-            }
+            height: visible ? implicitHeight : 0
+            compact: false
+            query: overlay.findQuery
+            matchCount: overlay.activeMatchCount
+            matchIndex: overlay.activeMatchIndex
+            tooltipHost: overlay.tooltipHost
+            onQueryEdited: text => overlay.findQuery = text
+            onStepRequested: delta => overlay.stepSearch(delta)
+            onCloseRequested: overlay.closeFind()
         }
 
         Item {
@@ -636,87 +609,27 @@ FocusScope {
                 }
             }
 
-            Loader {
-                id: pages
+            PreviewContent {
+                id: previewContent
 
                 anchors.fill: parent
-                active: overlay.open && overlay.effectiveKind === "pdf" && overlay.cachedPath !== "" && PdfService.available
-                source: active ? "PreviewPdf.qml" : ""
-                onLoaded: {
-                    item.source = Qt.binding(() => Paths.toFileUrl(overlay.cachedPath));
-                    item.zoom = Qt.binding(() => overlay.zoom);
-                    item.angle = Qt.binding(() => overlay.angle);
-                    item.outlineOpen = Qt.binding(() => overlay.outlineOpen);
-                    item.searchQuery = Qt.binding(() => overlay.findQuery);
-                }
-            }
-
-            Loader {
-                id: mediaLoader
-
-                anchors.fill: parent
-                active: overlay.open && (overlay.effectiveKind === "video" || overlay.effectiveKind === "audio") && overlay.cachedPath !== "" && MediaService.available
-                source: active ? "PreviewMedia.qml" : ""
-                onLoaded: {
-                    item.source = Qt.binding(() => Paths.toFileUrl(overlay.cachedPath));
-                    item.isAudio = Qt.binding(() => overlay.effectiveKind === "audio");
-                    item.title = Qt.binding(() => overlay.name);
-                    item.volume = Qt.binding(() => overlay.mediaVolume);
-                    item.muted = Qt.binding(() => overlay.mediaMuted);
-                    item.volumeEdited.connect(v => overlay.mediaVolume = v);
-                    item.mutedEdited.connect(m => overlay.mediaMuted = m);
-                }
-            }
-
-            Loader {
-                id: textLoader
-
-                anchors.fill: parent
-                active: overlay.open && overlay.effectiveKind === "text" && overlay.cachedPath !== ""
-                source: active ? "PreviewText.qml" : ""
-                onLoaded: {
-                    item.path = Qt.binding(() => overlay.cachedPath);
-                    item.fileName = Qt.binding(() => overlay.name);
-                    item.searchQuery = Qt.binding(() => overlay.findQuery);
-                }
-            }
-
-            Loader {
-                id: docLoader
-
-                anchors.fill: parent
-                active: overlay.open && overlay.effectiveKind === "document" && overlay.cachedPath !== ""
-                source: active ? "PreviewDocument.qml" : ""
-                onLoaded: {
-                    item.path = Qt.binding(() => overlay.cachedPath);
-                    item.mime = Qt.binding(() => overlay.mime);
-                    item.outlineOpen = Qt.binding(() => overlay.outlineOpen);
-                }
-            }
-
-            Loader {
-                id: tableLoader
-
-                anchors.fill: parent
-                active: overlay.open && overlay.effectiveKind === "table" && overlay.cachedPath !== ""
-                source: active ? "PreviewTable.qml" : ""
-                onLoaded: {
-                    item.path = Qt.binding(() => overlay.cachedPath);
-                    item.mime = Qt.binding(() => overlay.mime);
-                }
-            }
-
-            Loader {
-                id: slidesLoader
-
-                anchors.fill: parent
-                active: overlay.open && overlay.effectiveKind === "slides" && overlay.cachedPath !== ""
-                source: active ? "PreviewSlides.qml" : ""
-                onLoaded: {
-                    item.path = Qt.binding(() => overlay.cachedPath);
-                    item.mime = Qt.binding(() => overlay.mime);
-                    item.outlineOpen = Qt.binding(() => overlay.outlineOpen);
-                }
+                visible: overlay.open && overlay.effectiveKind !== "" && overlay.effectiveKind !== "image"
+                path: overlay.open ? overlay.cachedPath : ""
+                mime: overlay.mime
+                name: overlay.name
+                kind: overlay.open ? overlay.effectiveKind : ""
+                revision: overlay.revision
+                zoom: overlay.zoom
+                angle: overlay.angle
+                outlineOpen: overlay.outlineOpen
+                findQuery: overlay.findQuery
+                mediaVolume: overlay.mediaVolume
+                mediaMuted: overlay.mediaMuted
+                autoPlay: overlay.open
+                tooltipHost: overlay.tooltipHost
+                onMediaVolumeEdited: v => overlay.mediaVolume = v
+                onMediaMutedEdited: m => overlay.mediaMuted = m
+                onCopiedNotice: msg => overlay.copiedNotice(msg)
             }
 
             MouseArea {
@@ -776,21 +689,27 @@ FocusScope {
             spacing: Theme.spacingXS
 
             DankActionButton {
+                id: ovFirstPageBtn
                 visible: overlay.effectiveKind === "pdf" && (overlay.pageView?.pageCount ?? 0) > 1
                 buttonSize: 30
                 iconSize: 16
                 iconName: "first_page"
                 enabled: (overlay.pageView?.currentPage ?? 0) > 0
                 onClicked: overlay.pageView?.firstPage()
+                onEntered: overlay.showTip(ovFirstPageBtn, I18n.tr("First page", "attachment preview"))
+                onExited: overlay.hideTip(ovFirstPageBtn)
             }
 
             DankActionButton {
+                id: ovPrevPageBtn
                 visible: overlay.effectiveKind === "pdf" && (overlay.pageView?.pageCount ?? 0) > 1
                 buttonSize: 30
                 iconSize: 16
                 iconName: "chevron_left"
                 enabled: (overlay.pageView?.currentPage ?? 0) > 0
                 onClicked: overlay.pageView?.stepPage(-1)
+                onEntered: overlay.showTip(ovPrevPageBtn, I18n.tr("Previous page", "attachment preview"))
+                onExited: overlay.hideTip(ovPrevPageBtn)
             }
 
             StyledText {
@@ -801,29 +720,38 @@ FocusScope {
             }
 
             DankActionButton {
+                id: ovNextPageBtn
                 visible: overlay.effectiveKind === "pdf" && (overlay.pageView?.pageCount ?? 0) > 1
                 buttonSize: 30
                 iconSize: 16
                 iconName: "chevron_right"
                 enabled: (overlay.pageView?.currentPage ?? 0) < (overlay.pageView?.pageCount ?? 1) - 1
                 onClicked: overlay.pageView?.stepPage(1)
+                onEntered: overlay.showTip(ovNextPageBtn, I18n.tr("Next page", "attachment preview"))
+                onExited: overlay.hideTip(ovNextPageBtn)
             }
 
             DankActionButton {
+                id: ovLastPageBtn
                 visible: overlay.effectiveKind === "pdf" && (overlay.pageView?.pageCount ?? 0) > 1
                 buttonSize: 30
                 iconSize: 16
                 iconName: "last_page"
                 enabled: (overlay.pageView?.currentPage ?? 0) < (overlay.pageView?.pageCount ?? 1) - 1
                 onClicked: overlay.pageView?.lastPage()
+                onEntered: overlay.showTip(ovLastPageBtn, I18n.tr("Last page", "attachment preview"))
+                onExited: overlay.hideTip(ovLastPageBtn)
             }
 
             DankActionButton {
+                id: ovZoomOutBtn
                 buttonSize: 30
                 iconSize: 16
                 iconName: "zoom_out"
-                enabled: overlay.zoom > 0.25
+                enabled: PreviewView.canZoom(overlay.zoom, -1)
                 onClicked: overlay.zoomBy(-1)
+                onEntered: overlay.showTip(ovZoomOutBtn, I18n.tr("Zoom out", "attachment preview"))
+                onExited: overlay.hideTip(ovZoomOutBtn)
             }
 
             StyledText {
@@ -835,32 +763,44 @@ FocusScope {
             }
 
             DankActionButton {
+                id: ovZoomInBtn
                 buttonSize: 30
                 iconSize: 16
                 iconName: "zoom_in"
-                enabled: overlay.zoom < 8
+                enabled: PreviewView.canZoom(overlay.zoom, 1)
                 onClicked: overlay.zoomBy(1)
+                onEntered: overlay.showTip(ovZoomInBtn, I18n.tr("Zoom in", "attachment preview"))
+                onExited: overlay.hideTip(ovZoomInBtn)
             }
 
             DankActionButton {
+                id: ovResetBtn
                 buttonSize: 30
                 iconSize: 16
                 iconName: "restart_alt"
                 onClicked: overlay.reset()
+                onEntered: overlay.showTip(ovResetBtn, I18n.tr("Reset zoom and rotation", "attachment preview"))
+                onExited: overlay.hideTip(ovResetBtn)
             }
 
             DankActionButton {
+                id: ovRotLeftBtn
                 buttonSize: 30
                 iconSize: 16
                 iconName: "rotate_left"
                 onClicked: overlay.rotateBy(-90)
+                onEntered: overlay.showTip(ovRotLeftBtn, I18n.tr("Rotate left", "attachment preview"))
+                onExited: overlay.hideTip(ovRotLeftBtn)
             }
 
             DankActionButton {
+                id: ovRotRightBtn
                 buttonSize: 30
                 iconSize: 16
                 iconName: "rotate_right"
                 onClicked: overlay.rotateBy(90)
+                onEntered: overlay.showTip(ovRotRightBtn, I18n.tr("Rotate right", "attachment preview"))
+                onExited: overlay.hideTip(ovRotRightBtn)
             }
         }
 

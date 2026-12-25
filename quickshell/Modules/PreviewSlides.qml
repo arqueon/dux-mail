@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import qs.Common
 import qs.Services
@@ -13,14 +12,17 @@ Item {
 
     property string path: ""
     property string mime: ""
+    property int revision: 0
     property bool outlineOpen: false
     property bool notesOpen: true
+    property var tooltipHost: null
 
     property bool loading: false
     property string errorText: ""
     property var slides: []
     property int currentSlide: 0
     property int requestId: 0
+    property bool allSelected: false
 
     readonly property int slideCount: slides.length
     readonly property var activeSlide: (currentSlide >= 0 && currentSlide < slides.length) ? slides[currentSlide] : null
@@ -30,8 +32,21 @@ Item {
         return b.length === 1 && b[0].type === "image" && (b[0].src ?? "") !== "";
     }
 
+    signal copiedNotice(string message)
+
+    function showTip(item, text) {
+        if (tooltipHost && typeof tooltipHost.show === "function")
+            tooltipHost.show(item, text, "bottom");
+    }
+
+    function hideTip(item) {
+        if (tooltipHost && typeof tooltipHost.hide === "function")
+            tooltipHost.hide(item);
+    }
+
     function load() {
         const req = ++requestId;
+        allSelected = false;
         if (path === "") {
             slides = [];
             currentSlide = 0;
@@ -51,13 +66,14 @@ Item {
                 return;
             }
             root.slides = resp.result.slides.items ?? [];
-            root.currentSlide = 0;
+            root.currentSlide = Math.max(0, Math.min(root.currentSlide, Math.max(0, root.slides.length - 1)));
         });
     }
 
     function goToSlide(idx) {
         if (slides.length === 0)
             return;
+        allSelected = false;
         currentSlide = Math.max(0, Math.min(slides.length - 1, idx));
         slideScroll.contentY = 0;
     }
@@ -70,9 +86,126 @@ Item {
         stepSlide(direction);
     }
 
-    onPathChanged: load()
+    function selectAll() {
+        if (!activeSlide)
+            return;
+        allSelected = true;
+    }
 
-    Rectangle {
+    function copyCurrentSlide() {
+        const txt = PreviewView.slideToPlainText(activeSlide);
+        if (txt === "")
+            return;
+        DankMailService.copyText(txt);
+        copiedNotice(I18n.tr("Copied slide text", "attachment preview"));
+    }
+
+    function copyAllSlides() {
+        const txt = PreviewView.slidesToPlainText(slides, I18n.tr("Slide", "attachment preview"));
+        if (txt === "")
+            return;
+        DankMailService.copyText(txt);
+        copiedNotice(I18n.tr("Copied all slides", "attachment preview"));
+    }
+
+    function copyAllText() {
+        copyCurrentSlide();
+    }
+
+    function copySelectionOrAll() {
+        const focused = Window.window ? Window.window.activeFocusItem : null;
+        if (!allSelected && focused && focused.selectedText !== undefined) {
+            const sel = PreviewView.cleanSelectedText(focused.selectedText);
+            if (sel !== "") {
+                DankMailService.copyText(sel);
+                copiedNotice(I18n.tr("Copied selection", "attachment preview"));
+                return true;
+            }
+        }
+        copyCurrentSlide();
+        return true;
+    }
+
+    function openContextMenu(targetItem, mx, my, linkUrl, selectedText, tableTsv) {
+        const items = [];
+        if (linkUrl && linkUrl !== "") {
+            items.push({
+                "label": I18n.tr("Open link", "context menu"),
+                "icon": "open_in_new",
+                "action": () => DankMailService.openExternalUrl(linkUrl)
+            });
+            items.push({
+                "label": I18n.tr("Copy link", "context menu"),
+                "icon": "link",
+                "sublabel": linkUrl,
+                "action": () => {
+                    DankMailService.copyText(linkUrl);
+                    root.copiedNotice(I18n.tr("Link copied", "context menu"));
+                }
+            });
+            items.push({ "separator": true });
+        }
+        if (selectedText && selectedText !== "") {
+            items.push({
+                "label": I18n.tr("Copy", "context menu"),
+                "icon": "content_copy",
+                "shortcut": "Ctrl+C",
+                "action": () => {
+                    DankMailService.copyText(selectedText);
+                    root.copiedNotice(I18n.tr("Copied selection", "attachment preview"));
+                }
+            });
+        }
+        if (tableTsv && tableTsv !== "") {
+            items.push({
+                "label": I18n.tr("Copy table", "context menu"),
+                "icon": "table_chart",
+                "action": () => {
+                    DankMailService.copyText(tableTsv);
+                    root.copiedNotice(I18n.tr("Copied table (TSV)", "attachment preview"));
+                }
+            });
+        }
+        items.push({
+            "label": I18n.tr("Select all", "context menu"),
+            "icon": "select_all",
+            "shortcut": "Ctrl+A",
+            "action": () => root.selectAll()
+        });
+        items.push({
+            "label": I18n.tr("Copy slide text", "context menu"),
+            "icon": "content_copy",
+            "action": () => root.copyCurrentSlide()
+        });
+        if (slideCount > 1) {
+            items.push({
+                "label": I18n.tr("Copy all slides", "context menu"),
+                "icon": "library_books",
+                "action": () => root.copyAllSlides()
+            });
+        }
+        ctxMenu.openAt(targetItem, mx, my, items);
+    }
+
+    onPathChanged: {
+        currentSlide = 0;
+        reloadTimer.restart();
+    }
+    onMimeChanged: reloadTimer.restart()
+    onRevisionChanged: load()
+
+    Timer {
+        id: reloadTimer
+
+        interval: 0
+        onTriggered: root.load()
+    }
+
+    DankContextMenu {
+        id: ctxMenu
+    }
+
+    PreviewOutline {
         id: slideOutline
 
         visible: root.outlineOpen && root.slideCount > 0
@@ -80,56 +213,13 @@ Item {
         anchors.bottom: navBar.top
         anchors.bottomMargin: Theme.spacingS
         anchors.left: parent.left
-        width: visible ? Math.min(220, Math.max(130, root.width * 0.35)) : 0
-        color: Theme.surfaceContainer
-        radius: Theme.cornerRadiusSmall
-        border.width: 1
-        border.color: Theme.outlineVariant
-
-        DankListView {
-            anchors.fill: parent
-            anchors.margins: Theme.spacingXS
-            clip: true
-            model: root.slides
-            spacing: 2
-
-            delegate: Rectangle {
-                id: sRow
-
-                required property var modelData
-                required property int index
-
-                readonly property bool selected: index === root.currentSlide
-
-                width: ListView.view ? ListView.view.width : 0
-                height: Math.max(30, sTitle.implicitHeight + Theme.spacingXS * 2)
-                radius: Theme.cornerRadiusSmall
-                color: selected ? Theme.primaryContainer : (sMouse.containsMouse ? Theme.surfaceContainerHigh : "transparent")
-
-                StyledText {
-                    id: sTitle
-
-                    anchors.fill: parent
-                    anchors.leftMargin: Theme.spacingS
-                    anchors.rightMargin: Theme.spacingS
-                    verticalAlignment: Text.AlignVCenter
-                    text: `${sRow.index + 1}. ${sRow.modelData.title ?? ""}`
-                    color: sRow.selected ? Theme.onPrimaryContainer : Theme.surfaceText
-                    font.pixelSize: Theme.fontSizeSmall
-                    font.weight: sRow.selected ? Font.Medium : Theme.fontWeight
-                    elide: Text.ElideRight
-                }
-
-                MouseArea {
-                    id: sMouse
-
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.goToSlide(sRow.index)
-                }
-            }
-        }
+        minimumWidth: 130
+        maximumWidth: 240
+        items: root.slides.map((slide, i) => ({
+            "title": slide.title ? `${i + 1}. ${slide.title}` : I18n.tr("Slide %1", "attachment preview").arg(i + 1)
+        }))
+        isCurrent: (item, index) => index === root.currentSlide
+        onActivated: index => root.goToSlide(index)
     }
 
     Rectangle {
@@ -144,7 +234,7 @@ Item {
         radius: Theme.cornerRadiusSmall
         color: Theme.surfaceContainer
         border.width: 1
-        border.color: Theme.outlineVariant
+        border.color: root.allSelected ? Theme.primary : Theme.outlineVariant
         visible: !root.loading && root.errorText === "" && root.activeSlide !== null
 
         Image {
@@ -168,6 +258,22 @@ Item {
             clip: true
             contentWidth: width
             contentHeight: slideContent.implicitHeight
+
+            MouseArea {
+                z: -1
+                width: slideScroll.width
+                height: Math.max(slideScroll.height, slideScroll.contentHeight)
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                onPressed: mouse => {
+                    if (mouse.button === Qt.RightButton) {
+                        root.openContextMenu(this, mouse.x, mouse.y, "", "", "");
+                        mouse.accepted = true;
+                    } else {
+                        root.allSelected = false;
+                        mouse.accepted = false;
+                    }
+                }
+            }
 
             Column {
                 id: slideContent
@@ -195,18 +301,18 @@ Item {
                             width: parent.width
                             spacing: Theme.spacingXS
 
-                            TextEdit {
+                            PreviewRichText {
                                 visible: blk.bType === "heading" || blk.bType === "paragraph"
                                 width: parent.width
-                                readOnly: true
-                                selectByMouse: true
-                                textFormat: TextEdit.RichText
-                                wrapMode: TextEdit.Wrap
-                                text: PreviewView.runsToRichText(blk.modelData.runs, String(Theme.primary))
-                                color: Theme.surfaceText
-                                font.family: Theme.fontFamily
-                                font.pixelSize: blk.bType === "heading" ? Theme.fontSizeLarge + 4 : Theme.fontSizeMedium
+                                runs: blk.modelData.runs
+                                allSelected: root.allSelected
+                                font.pixelSize: blk.bType === "heading" ? Theme.fontSizeXLarge : Theme.fontSizeMedium
                                 font.weight: blk.bType === "heading" ? Font.Bold : Theme.fontWeight
+                                onActiveFocusChanged: {
+                                    if (activeFocus)
+                                        root.allSelected = false;
+                                }
+                                onContextMenuRequested: (src, mx, my, link, sel) => root.openContextMenu(src, mx, my, link, sel, "")
                             }
 
                             Image {
@@ -222,132 +328,15 @@ Item {
                                 smooth: true
                             }
 
-                            Rectangle {
-                                id: sTblBox
-
-                                readonly property var headerCells: blk.bType === "table" ? (blk.modelData.headers ?? []) : []
-                                readonly property var bodyRows: blk.bType === "table" ? (blk.modelData.rows ?? []).slice(0, 25) : []
-                                readonly property int colCount: {
-                                    let n = headerCells.length;
-                                    for (let i = 0; i < bodyRows.length; i++)
-                                        n = Math.max(n, (bodyRows[i] ?? []).length);
-                                    return Math.max(1, n);
-                                }
-                                readonly property real innerWidth: Math.max(1, width - Theme.spacingS * 2)
-                                readonly property real colGap: Theme.spacingS
-                                readonly property real minColWidth: 80
-                                readonly property real colWidth: Math.max(minColWidth, (innerWidth - colGap * Math.max(0, colCount - 1)) / colCount)
-                                readonly property real tableWidth: colCount * colWidth + colGap * Math.max(0, colCount - 1)
-                                readonly property bool needsHScroll: tableWidth > innerWidth + 1
-
+                            PreviewTableBlock {
                                 visible: blk.bType === "table"
                                 width: parent.width
-                                height: sTbl.implicitHeight + Theme.spacingS * 2 + (needsHScroll ? Theme.spacingS + 6 : 0)
-                                radius: Theme.cornerRadiusSmall
-                                color: Theme.surfaceContainerHigh
-                                clip: true
-
-                                Flickable {
-                                    id: sTblFlick
-
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.top: parent.top
-                                    anchors.margins: Theme.spacingS
-                                    height: sTbl.implicitHeight + (sTblBox.needsHScroll ? Theme.spacingS + 6 : 0)
-                                    flickableDirection: Flickable.HorizontalFlick
-                                    boundsBehavior: Flickable.StopAtBounds
-                                    interactive: sTblBox.needsHScroll
-                                    clip: true
-                                    contentWidth: Math.max(width, sTblBox.tableWidth)
-                                    contentHeight: sTbl.implicitHeight
-
-                                    WheelHandler {
-                                        enabled: sTblBox.needsHScroll
-                                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                                        onWheel: event => {
-                                            const dx = event.pixelDelta.x !== 0
-                                                ? event.pixelDelta.x
-                                                : (event.angleDelta.x !== 0
-                                                    ? event.angleDelta.x / 2
-                                                    : ((event.modifiers & Qt.ShiftModifier) ? event.angleDelta.y / 2 : 0));
-                                            if (dx === 0) {
-                                                event.accepted = false;
-                                                return;
-                                            }
-                                            const maxX = Math.max(0, sTblFlick.contentWidth - sTblFlick.width);
-                                            sTblFlick.contentX = Math.max(0, Math.min(maxX, sTblFlick.contentX - dx));
-                                        }
-                                    }
-
-                                    ScrollBar.horizontal: ScrollBar {
-                                        id: sTblHBar
-
-                                        policy: sTblBox.needsHScroll ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-                                        interactive: true
-                                        padding: 0
-                                        contentItem: Rectangle {
-                                            implicitHeight: 5
-                                            radius: 2.5
-                                            color: sTblHBar.pressed ? Theme.primary : Theme.outlineVariant
-                                        }
-                                        background: Item {}
-                                    }
-
-                                    Column {
-                                        id: sTbl
-
-                                        width: sTblFlick.contentWidth
-                                        spacing: Theme.spacingXS
-
-                                        Row {
-                                            visible: sTblBox.headerCells.length > 0
-                                            width: sTbl.width
-                                            spacing: sTblBox.colGap
-
-                                            Repeater {
-                                                model: sTblBox.headerCells
-
-                                                StyledText {
-                                                    required property string modelData
-
-                                                    width: sTblBox.colWidth
-                                                    text: modelData
-                                                    color: Theme.surfaceText
-                                                    font.pixelSize: Theme.fontSizeSmall
-                                                    font.weight: Font.Bold
-                                                    wrapMode: Text.Wrap
-                                                }
-                                            }
-                                        }
-
-                                        Repeater {
-                                            model: sTblBox.bodyRows
-
-                                            Row {
-                                                id: stRow
-
-                                                required property var modelData
-                                                width: sTbl.width
-                                                spacing: sTblBox.colGap
-
-                                                Repeater {
-                                                    model: stRow.modelData ?? []
-
-                                                    StyledText {
-                                                        required property string modelData
-
-                                                        width: sTblBox.colWidth
-                                                        text: modelData
-                                                        color: Theme.surfaceVariantText
-                                                        font.pixelSize: Theme.fontSizeSmall
-                                                        wrapMode: Text.Wrap
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                maxWidth: parent.width
+                                maxRows: 25
+                                bordered: false
+                                allSelected: root.allSelected
+                                blockData: blk.bType === "table" ? blk.modelData : ({})
+                                onContextMenuRequested: (src, mx, my, tsv) => root.openContextMenu(src, mx, my, "", "", tsv)
                             }
                         }
                     }
@@ -364,11 +353,13 @@ Item {
         anchors.right: slideCard.right
         anchors.bottom: navBar.top
         anchors.bottomMargin: Theme.spacingS
-        height: visible ? Math.min(110, notesEdit.implicitHeight + Theme.spacingM * 2 + 18) : 0
+        height: visible ? Math.min(120, notesEdit.implicitHeight + Theme.spacingM * 2 + 18) : 0
         radius: Theme.cornerRadiusSmall
-        color: Theme.surfaceContainerHigh
+        color: root.allSelected
+            ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.14)
+            : Theme.surfaceContainerHigh
         border.width: 1
-        border.color: Theme.outlineVariant
+        border.color: root.allSelected ? Theme.primary : Theme.outlineVariant
 
         Column {
             anchors.fill: parent
@@ -395,11 +386,27 @@ Item {
                     width: parent.width
                     readOnly: true
                     selectByMouse: true
+                    persistentSelection: true
                     wrapMode: TextEdit.Wrap
                     text: root.activeSlide?.notes ?? ""
                     color: Theme.surfaceText
+                    selectionColor: Theme.primarySelected
+                    selectedTextColor: Theme.surfaceText
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSizeSmall
+                    onActiveFocusChanged: {
+                        if (activeFocus)
+                            root.allSelected = false;
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.RightButton
+                        onPressed: mouse => {
+                            root.openContextMenu(notesEdit, mouse.x, mouse.y, "", PreviewView.cleanSelectedText(notesEdit.selectedText), "");
+                            mouse.accepted = true;
+                        }
+                    }
                 }
             }
         }
@@ -414,20 +421,26 @@ Item {
         spacing: Theme.spacingXS
 
         DankActionButton {
+            id: firstSlideBtn
             visible: root.width >= 320
             buttonSize: 28
             iconSize: 16
             iconName: "first_page"
             enabled: root.currentSlide > 0
             onClicked: root.goToSlide(0)
+            onEntered: root.showTip(firstSlideBtn, I18n.tr("First slide", "attachment preview"))
+            onExited: root.hideTip(firstSlideBtn)
         }
 
         DankActionButton {
+            id: prevSlideBtn
             buttonSize: 28
             iconSize: 16
             iconName: "chevron_left"
             enabled: root.currentSlide > 0
             onClicked: root.stepSlide(-1)
+            onEntered: root.showTip(prevSlideBtn, I18n.tr("Previous slide", "attachment preview"))
+            onExited: root.hideTip(prevSlideBtn)
         }
 
         StyledText {
@@ -444,28 +457,38 @@ Item {
         }
 
         DankActionButton {
+            id: notesBtn
             visible: root.hasNotes
             buttonSize: 28
             iconSize: 16
             iconName: "sticky_note_2"
+            iconColor: root.notesOpen ? Theme.primary : Theme.surfaceText
             onClicked: root.notesOpen = !root.notesOpen
+            onEntered: root.showTip(notesBtn, I18n.tr("Toggle speaker notes", "attachment preview"))
+            onExited: root.hideTip(notesBtn)
         }
 
         DankActionButton {
+            id: nextSlideBtn
             buttonSize: 28
             iconSize: 16
             iconName: "chevron_right"
             enabled: root.currentSlide < root.slideCount - 1
             onClicked: root.stepSlide(1)
+            onEntered: root.showTip(nextSlideBtn, I18n.tr("Next slide", "attachment preview"))
+            onExited: root.hideTip(nextSlideBtn)
         }
 
         DankActionButton {
+            id: lastSlideBtn
             visible: root.width >= 320
             buttonSize: 28
             iconSize: 16
             iconName: "last_page"
             enabled: root.currentSlide < root.slideCount - 1
             onClicked: root.goToSlide(root.slideCount - 1)
+            onEntered: root.showTip(lastSlideBtn, I18n.tr("Last slide", "attachment preview"))
+            onExited: root.hideTip(lastSlideBtn)
         }
     }
 

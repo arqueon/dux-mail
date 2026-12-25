@@ -27,6 +27,7 @@ StyledRect {
     property real zoom: 1
     property real mediaVolume: 0.8
     property bool mediaMuted: false
+    property int revision: 0
 
     readonly property string name: attachment?.filename ?? ""
     readonly property string mime: resolvedMime !== "" ? resolvedMime : (attachment?.mimeType ?? "")
@@ -34,12 +35,13 @@ StyledRect {
     readonly property bool animatedImage: kind === "image" && PreviewView.isAnimatedImage(mime, name)
     readonly property string effectiveKind: (sourceMode && (kind === "document" || kind === "table")) ? "text" : kind
 
-    readonly property var pageView: pdfLoader.item
-    readonly property var mediaView: mediaLoader.item
-    readonly property var textView: textLoader.item
-    readonly property var docView: docLoader.item
-    readonly property var tableView: tableLoader.item
-    readonly property var slidesView: slidesLoader.item
+    readonly property var pageView: previewContent.pageView
+    readonly property var mediaView: previewContent.mediaView
+    readonly property var textView: previewContent.textView
+    readonly property var docView: previewContent.docView
+    readonly property var tableView: previewContent.tableView
+    readonly property var slidesView: previewContent.slidesView
+    readonly property bool canCopyText: !fetching && fetchError === "" && previewContent.canCopyText
 
     readonly property bool hasOutline: {
         if (effectiveKind === "pdf")
@@ -60,7 +62,7 @@ StyledRect {
     readonly property bool canSearch: effectiveKind === "pdf" || effectiveKind === "text"
     readonly property int activeMatchCount: effectiveKind === "pdf" ? (pageView?.matchCount ?? 0) : (textView?.matchCount ?? 0)
     readonly property int activeMatchIndex: effectiveKind === "pdf" ? (pageView?.currentMatch ?? -1) : (textView?.currentMatch ?? -1)
-    readonly property bool showTools: !fetching && fetchError === "" && cachedPath !== "" && (effectiveKind === "pdf" || hasOutline || canToggleSource || canSearch)
+    readonly property bool showTools: !fetching && fetchError === "" && cachedPath !== "" && (effectiveKind === "pdf" || hasOutline || canToggleSource || canSearch || canCopyText)
 
     readonly property string errorMessage: {
         if (fetchError !== "")
@@ -75,8 +77,8 @@ StyledRect {
             return I18n.tr("Media preview requires Qt Multimedia support", "attachment preview");
         if ((effectiveKind === "image" && !animatedImage && staticImage.status === Image.Error)
                 || (effectiveKind === "image" && animatedImage && animImage.status === AnimatedImage.Error)
-                || (effectiveKind === "pdf" && (pdfLoader.status === Loader.Error || pageView?.failed))
-                || ((effectiveKind === "video" || effectiveKind === "audio") && (mediaLoader.status === Loader.Error || mediaView?.failed)))
+                || (effectiveKind === "pdf" && previewContent.pdfFailed)
+                || ((effectiveKind === "video" || effectiveKind === "audio") && previewContent.mediaFailed))
             return I18n.tr("Could not preview this file", "attachment preview");
         return "";
     }
@@ -86,6 +88,7 @@ StyledRect {
     signal saveRequested()
     signal stepAttachmentRequested(int delta)
     signal closeRequested()
+    signal copiedNotice(string message)
 
     color: Theme.surfaceContainerLow
 
@@ -113,8 +116,7 @@ StyledRect {
         if (!canSearch)
             return;
         findOpen = true;
-        findField.forceActiveFocus();
-        findField.selectAll();
+        findBar.focusField();
     }
 
     function closeFind() {
@@ -132,6 +134,18 @@ StyledRect {
         }
         if (effectiveKind === "text" && textView)
             textView.stepMatch(delta);
+    }
+
+    function selectAll() {
+        previewContent.selectAll();
+    }
+
+    function copySelectionOrAll() {
+        return previewContent.copySelectionOrAll();
+    }
+
+    function copyAllText() {
+        previewContent.copyAllText();
     }
 
     onCachedPathChanged: {
@@ -160,6 +174,16 @@ StyledRect {
     Component.onDestruction: {
         if (mediaView)
             mediaView.stopPlayback();
+    }
+
+    Keys.onPressed: event => {
+        if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_A && canCopyText) {
+            selectAll();
+            event.accepted = true;
+        } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_C && canCopyText) {
+            copySelectionOrAll();
+            event.accepted = true;
+        }
     }
 
     ColumnLayout {
@@ -272,12 +296,15 @@ StyledRect {
             spacing: Theme.spacingXS
 
             DankActionButton {
+                id: pdfPrevBtn
                 visible: pane.effectiveKind === "pdf" && (pane.pageView?.pageCount ?? 0) > 1
                 buttonSize: 26
                 iconSize: 15
                 iconName: "chevron_left"
                 enabled: (pane.pageView?.currentPage ?? 0) > 0
                 onClicked: pane.pageView?.stepPage(-1)
+                onEntered: pane.showTip(pdfPrevBtn, I18n.tr("Previous page", "attachment preview"))
+                onExited: pane.hideTip(pdfPrevBtn)
             }
 
             StyledText {
@@ -288,34 +315,65 @@ StyledRect {
             }
 
             DankActionButton {
+                id: pdfNextBtn
                 visible: pane.effectiveKind === "pdf" && (pane.pageView?.pageCount ?? 0) > 1
                 buttonSize: 26
                 iconSize: 15
                 iconName: "chevron_right"
                 enabled: (pane.pageView?.currentPage ?? 0) < (pane.pageView?.pageCount ?? 1) - 1
                 onClicked: pane.pageView?.stepPage(1)
+                onEntered: pane.showTip(pdfNextBtn, I18n.tr("Next page", "attachment preview"))
+                onExited: pane.hideTip(pdfNextBtn)
             }
 
             DankActionButton {
+                id: pdfZoomOutBtn
                 visible: pane.effectiveKind === "pdf" && pane.width >= 320
                 buttonSize: 26
                 iconSize: 15
                 iconName: "zoom_out"
-                enabled: pane.zoom > 0.5
+                enabled: PreviewView.canZoom(pane.zoom, -1)
                 onClicked: pane.zoom = PreviewView.steppedZoom(pane.zoom, -1)
+                onEntered: pane.showTip(pdfZoomOutBtn, I18n.tr("Zoom out", "attachment preview"))
+                onExited: pane.hideTip(pdfZoomOutBtn)
             }
 
             DankActionButton {
+                id: pdfZoomInBtn
                 visible: pane.effectiveKind === "pdf" && pane.width >= 320
                 buttonSize: 26
                 iconSize: 15
                 iconName: "zoom_in"
-                enabled: pane.zoom < 4
+                enabled: PreviewView.canZoom(pane.zoom, 1)
                 onClicked: pane.zoom = PreviewView.steppedZoom(pane.zoom, 1)
+                onEntered: pane.showTip(pdfZoomInBtn, I18n.tr("Zoom in", "attachment preview"))
+                onExited: pane.hideTip(pdfZoomInBtn)
             }
 
             Item {
                 Layout.fillWidth: true
+            }
+
+            DankActionButton {
+                id: selectAllBtn
+                visible: pane.canCopyText
+                buttonSize: 26
+                iconSize: 15
+                iconName: "select_all"
+                onClicked: pane.selectAll()
+                onEntered: pane.showTip(selectAllBtn, I18n.tr("Select all", "attachment preview"))
+                onExited: pane.hideTip(selectAllBtn)
+            }
+
+            DankActionButton {
+                id: copyAllBtn
+                visible: pane.canCopyText
+                buttonSize: 26
+                iconSize: 15
+                iconName: "content_copy"
+                onClicked: pane.copyAllText()
+                onEntered: pane.showTip(copyAllBtn, I18n.tr("Copy all text", "attachment preview"))
+                onExited: pane.hideTip(copyAllBtn)
             }
 
             DankActionButton {
@@ -354,79 +412,20 @@ StyledRect {
             }
         }
 
-        Rectangle {
+        PreviewFindBar {
             id: findBar
 
             visible: pane.findOpen && pane.canSearch
             Layout.fillWidth: true
-            Layout.preferredHeight: visible ? 32 : 0
-            radius: Theme.cornerRadiusSmall
-            color: Theme.surfaceContainer
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: Theme.spacingS
-                anchors.rightMargin: Theme.spacingXS
-                spacing: Theme.spacingXS
-
-                DankIcon {
-                    name: "search"
-                    size: Theme.iconSizeSmall
-                    color: Theme.surfaceVariantText
-                }
-
-                TextInput {
-                    id: findField
-
-                    Layout.fillWidth: true
-                    text: pane.findQuery
-                    color: Theme.surfaceText
-                    selectionColor: Theme.primarySelected
-                    selectedTextColor: Theme.surfaceText
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeSmall
-                    verticalAlignment: TextInput.AlignVCenter
-                    onTextChanged: pane.findQuery = text
-                    Keys.onReturnPressed: event => {
-                        pane.stepSearch((event.modifiers & Qt.ShiftModifier) ? -1 : 1);
-                        event.accepted = true;
-                    }
-                    Keys.onEscapePressed: event => {
-                        pane.closeFind();
-                        event.accepted = true;
-                    }
-                }
-
-                StyledText {
-                    visible: pane.findQuery !== ""
-                    text: pane.activeMatchCount > 0 ? `${Math.max(0, pane.activeMatchIndex) + 1}/${pane.activeMatchCount}` : "0"
-                    color: Theme.surfaceVariantText
-                    font.pixelSize: Theme.fontSizeSmall
-                }
-
-                DankActionButton {
-                    buttonSize: 24
-                    iconSize: 15
-                    iconName: "keyboard_arrow_up"
-                    enabled: pane.activeMatchCount > 0
-                    onClicked: pane.stepSearch(-1)
-                }
-
-                DankActionButton {
-                    buttonSize: 24
-                    iconSize: 15
-                    iconName: "keyboard_arrow_down"
-                    enabled: pane.activeMatchCount > 0
-                    onClicked: pane.stepSearch(1)
-                }
-
-                DankActionButton {
-                    buttonSize: 24
-                    iconSize: 15
-                    iconName: "close"
-                    onClicked: pane.closeFind()
-                }
-            }
+            Layout.preferredHeight: visible ? implicitHeight : 0
+            compact: true
+            query: pane.findQuery
+            matchCount: pane.activeMatchCount
+            matchIndex: pane.activeMatchIndex
+            tooltipHost: pane.tooltipHost
+            onQueryEdited: text => pane.findQuery = text
+            onStepRequested: delta => pane.stepSearch(delta)
+            onCloseRequested: pane.closeFind()
         }
 
         Rectangle {
@@ -486,87 +485,26 @@ StyledRect {
                 smooth: true
             }
 
-            Loader {
-                id: pdfLoader
+            PreviewContent {
+                id: previewContent
 
                 anchors.fill: parent
-                active: !pane.fetching && pane.fetchError === "" && pane.effectiveKind === "pdf" && pane.cachedPath !== "" && PdfService.available
-                source: active ? "PreviewPdf.qml" : ""
-                onLoaded: {
-                    item.source = Qt.binding(() => Paths.toFileUrl(pane.cachedPath));
-                    item.zoom = Qt.binding(() => pane.zoom);
-                    item.outlineOpen = Qt.binding(() => pane.outlineOpen);
-                    item.searchQuery = Qt.binding(() => pane.findQuery);
-                }
-            }
-
-            Loader {
-                id: mediaLoader
-
-                anchors.fill: parent
-                active: !pane.fetching && pane.fetchError === "" && (pane.effectiveKind === "video" || pane.effectiveKind === "audio") && pane.cachedPath !== "" && MediaService.available
-                source: active ? "PreviewMedia.qml" : ""
-                onLoaded: {
-                    item.autoPlay = Qt.binding(() => !pane.largeViewOpen);
-                    item.source = Qt.binding(() => Paths.toFileUrl(pane.cachedPath));
-                    item.isAudio = Qt.binding(() => pane.effectiveKind === "audio");
-                    item.title = Qt.binding(() => pane.name);
-                    item.volume = Qt.binding(() => pane.mediaVolume);
-                    item.muted = Qt.binding(() => pane.mediaMuted);
-                    item.volumeEdited.connect(v => pane.mediaVolume = v);
-                    item.mutedEdited.connect(m => pane.mediaMuted = m);
-                }
-            }
-
-            Loader {
-                id: textLoader
-
-                anchors.fill: parent
-                active: !pane.fetching && pane.fetchError === "" && pane.effectiveKind === "text" && pane.cachedPath !== ""
-                source: active ? "PreviewText.qml" : ""
-                onLoaded: {
-                    item.path = Qt.binding(() => pane.cachedPath);
-                    item.fileName = Qt.binding(() => pane.name);
-                    item.searchQuery = Qt.binding(() => pane.findQuery);
-                }
-            }
-
-            Loader {
-                id: docLoader
-
-                anchors.fill: parent
-                active: !pane.fetching && pane.fetchError === "" && pane.effectiveKind === "document" && pane.cachedPath !== ""
-                source: active ? "PreviewDocument.qml" : ""
-                onLoaded: {
-                    item.path = Qt.binding(() => pane.cachedPath);
-                    item.mime = Qt.binding(() => pane.mime);
-                    item.outlineOpen = Qt.binding(() => pane.outlineOpen);
-                }
-            }
-
-            Loader {
-                id: tableLoader
-
-                anchors.fill: parent
-                active: !pane.fetching && pane.fetchError === "" && pane.effectiveKind === "table" && pane.cachedPath !== ""
-                source: active ? "PreviewTable.qml" : ""
-                onLoaded: {
-                    item.path = Qt.binding(() => pane.cachedPath);
-                    item.mime = Qt.binding(() => pane.mime);
-                }
-            }
-
-            Loader {
-                id: slidesLoader
-
-                anchors.fill: parent
-                active: !pane.fetching && pane.fetchError === "" && pane.effectiveKind === "slides" && pane.cachedPath !== ""
-                source: active ? "PreviewSlides.qml" : ""
-                onLoaded: {
-                    item.path = Qt.binding(() => pane.cachedPath);
-                    item.mime = Qt.binding(() => pane.mime);
-                    item.outlineOpen = Qt.binding(() => pane.outlineOpen);
-                }
+                visible: !pane.fetching && pane.fetchError === "" && pane.effectiveKind !== "" && pane.effectiveKind !== "image"
+                path: (!pane.fetching && pane.fetchError === "") ? pane.cachedPath : ""
+                mime: pane.mime
+                name: pane.name
+                kind: (!pane.fetching && pane.fetchError === "") ? pane.effectiveKind : ""
+                revision: pane.revision
+                zoom: pane.zoom
+                outlineOpen: pane.outlineOpen
+                findQuery: pane.findQuery
+                mediaVolume: pane.mediaVolume
+                mediaMuted: pane.mediaMuted
+                autoPlay: !pane.largeViewOpen
+                tooltipHost: pane.tooltipHost
+                onMediaVolumeEdited: v => pane.mediaVolume = v
+                onMediaMutedEdited: m => pane.mediaMuted = m
+                onCopiedNotice: msg => pane.copiedNotice(msg)
             }
 
             Column {

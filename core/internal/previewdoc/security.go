@@ -13,25 +13,45 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unicode"
 )
 
 const (
-	maxDocBytes      = 2 << 20
-	maxBlocks        = 5000
-	maxTableCols     = 256
-	defaultTableRows = 500
-	maxTableRows     = 2000
-	maxZipFileBytes  = 64 << 20
-	maxZipUncomp     = 64 << 20
-	maxZipEntry      = 16 << 20
-	maxZipEntries    = 4096
-	maxEmbeddedImgs  = 32
-	maxSlideImgs     = 200
-	maxImageBytes    = 8 << 20
+	assetMaxAge     = 24 * time.Hour
+	assetMaxBytes   = 128 << 20
+	assetPruneEvery = 10 * time.Minute
+	assetPruneAfter = 16 << 20
+)
+
+var (
+	assetPruneMu   sync.Mutex
+	assetLastPrune time.Time
+	assetWritten   int64
+)
+
+const (
+	maxDocBytes       = 2 << 20
+	maxBlocks         = 5000
+	maxTableCols      = 256
+	defaultTableRows  = 500
+	maxTableRows      = 2000
+	maxZipFileBytes   = 64 << 20
+	maxZipUncomp      = 64 << 20
+	maxZipEntry       = 16 << 20
+	maxZipImageBytes  = 64 << 20
+	maxZipEntries     = 4096
+	maxEmbeddedImgs   = 32
+	maxSlideImgs      = 200
+	maxImageBytes     = 8 << 20
+	maxCSVScanBytes   = 16 << 20
+	maxCellBytes      = 4096
+	maxTablePageBytes = 4 << 20
 )
 
 func openRegular(p string) (*os.File, os.FileInfo, error) {
@@ -170,11 +190,14 @@ func uniqueSlug(seen map[string]int, text string) string {
 	return base + "-" + strconv.Itoa(count+1)
 }
 
+var errZipBudget = errors.New("zip decompression budget exhausted")
+
 type safeZip struct {
 	file            *os.File
 	entries         map[string]*zip.File
 	fileSize        int64
 	budgetRemaining int64
+	imageRemaining  int64
 }
 
 func openSafeZip(p string, budget int64) (*safeZip, error) {
@@ -209,6 +232,7 @@ func openSafeZip(p string, budget int64) (*safeZip, error) {
 		entries:         idx,
 		fileSize:        info.Size(),
 		budgetRemaining: budget,
+		imageRemaining:  maxZipImageBytes,
 	}, nil
 }
 
@@ -222,6 +246,14 @@ func (z *safeZip) Close() error {
 }
 
 func (z *safeZip) ReadEntry(name string, limit int64) ([]byte, error) {
+	return z.readEntry(name, limit, &z.budgetRemaining)
+}
+
+func (z *safeZip) ReadImage(name string) ([]byte, error) {
+	return z.readEntry(name, maxImageBytes, &z.imageRemaining)
+}
+
+func (z *safeZip) readEntry(name string, limit int64, budget *int64) ([]byte, error) {
 	zf, ok := z.entries[normalizeZipPath(name)]
 	if !ok {
 		return nil, os.ErrNotExist
@@ -229,11 +261,11 @@ func (z *safeZip) ReadEntry(name string, limit int64) ([]byte, error) {
 	if limit <= 0 || limit > maxZipEntry {
 		limit = maxZipEntry
 	}
-	if limit > z.budgetRemaining {
-		limit = z.budgetRemaining
+	if limit > *budget {
+		limit = *budget
 	}
 	if limit <= 0 {
-		return nil, errors.New("zip decompression budget exhausted")
+		return nil, errZipBudget
 	}
 	rc, err := zf.Open()
 	if err != nil {
@@ -247,8 +279,62 @@ func (z *safeZip) ReadEntry(name string, limit int64) ([]byte, error) {
 	if int64(len(data)) > limit {
 		return nil, fmt.Errorf("zip entry %q exceeds decompression limit", name)
 	}
-	z.budgetRemaining -= int64(len(data))
+	*budget -= int64(len(data))
 	return data, nil
+}
+
+func (z *safeZip) StreamXML(name string) (*xml.Decoder, io.Closer, error) {
+	zf, ok := z.entries[normalizeZipPath(name)]
+	if !ok {
+		return nil, nil, os.ErrNotExist
+	}
+	rc, err := zf.Open()
+	if err != nil {
+		return nil, nil, err
+	}
+	dec := xml.NewDecoder(&dtdGuardReader{r: &budgetReader{r: rc, remaining: &z.budgetRemaining}})
+	dec.Strict = false
+	dec.Entity = map[string]string{}
+	return dec, rc, nil
+}
+
+type budgetReader struct {
+	r         io.Reader
+	remaining *int64
+}
+
+func (b *budgetReader) Read(p []byte) (int, error) {
+	if *b.remaining <= 0 {
+		return 0, errZipBudget
+	}
+	if int64(len(p)) > *b.remaining {
+		p = p[:*b.remaining]
+	}
+	n, err := b.r.Read(p)
+	*b.remaining -= int64(n)
+	return n, err
+}
+
+type dtdGuardReader struct {
+	r    io.Reader
+	tail []byte
+}
+
+func (g *dtdGuardReader) Read(p []byte) (int, error) {
+	n, err := g.r.Read(p)
+	if n == 0 {
+		return n, err
+	}
+	window := append(g.tail, p[:n]...)
+	if rejectXMLDTD(window) != nil {
+		return 0, errors.New("XML DTD/ENTITY declarations are rejected")
+	}
+	keep := len("<!DOCTYPE") - 1
+	if len(window) < keep {
+		keep = len(window)
+	}
+	g.tail = append(g.tail[:0], window[len(window)-keep:]...)
+	return n, err
 }
 
 func (z *safeZip) ReadXML(name string) ([]byte, error) {
@@ -290,18 +376,110 @@ func extractEmbeddedImage(docPath, innerName string, data []byte) (string, error
 	default:
 		return "", fmt.Errorf("unsupported image extension %q", ext)
 	}
-	dir := filepath.Join(os.TempDir(), "dfiles-preview-assets", shortHash(docPath))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, err := assetCacheDir()
+	if err != nil {
 		return "", err
 	}
-	outPath := filepath.Join(dir, shortHash(innerName+":"+strconv.Itoa(len(data)))+ext)
-	if info, err := os.Stat(outPath); err == nil && info.Size() == int64(len(data)) {
+	sum := sha256.Sum256(data)
+	outPath := filepath.Join(dir, hex.EncodeToString(sum[:16])+ext)
+	if info, err := os.Lstat(outPath); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(data)) {
+		now := time.Now()
+		_ = os.Chtimes(outPath, now, now)
 		return outPath, nil
 	}
-	if err := os.WriteFile(outPath, data, 0o600); err != nil {
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
 		return "", err
 	}
+	_, werr := tmp.Write(data)
+	cerr := tmp.Close()
+	if err := errors.Join(werr, cerr); err != nil {
+		_ = os.Remove(tmp.Name())
+		return "", err
+	}
+	if err := os.Rename(tmp.Name(), outPath); err != nil {
+		_ = os.Remove(tmp.Name())
+		return "", err
+	}
+	pruneAssetCache(dir, len(data))
 	return outPath, nil
+}
+
+func assetCacheDir() (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	base := filepath.Join(cache, "duxmail")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return "", err
+	}
+	dir := filepath.Join(base, "preview-assets")
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	switch {
+	case !info.IsDir():
+		return "", errors.New("asset cache is not a directory")
+	case !ok || int(st.Uid) != os.Getuid():
+		return "", errors.New("asset cache is owned by another user")
+	case info.Mode().Perm()&0o077 != 0:
+		return "", errors.New("asset cache is accessible by others")
+	}
+	return dir, nil
+}
+
+func pruneAssetCache(dir string, written int) {
+	assetPruneMu.Lock()
+	defer assetPruneMu.Unlock()
+	assetWritten += int64(written)
+	if time.Since(assetLastPrune) < assetPruneEvery && assetWritten < assetPruneAfter {
+		return
+	}
+	assetLastPrune = time.Now()
+	assetWritten = 0
+	pruneAssetDir(dir, assetLastPrune.Add(-assetMaxAge), assetMaxBytes)
+}
+
+func pruneAssetDir(dir string, cutoff time.Time, maxBytes int64) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type asset struct {
+		path string
+		mod  time.Time
+		size int64
+	}
+	kept := make([]asset, 0, len(entries))
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(p)
+			continue
+		}
+		if strings.HasPrefix(e.Name(), ".tmp-") {
+			continue
+		}
+		kept = append(kept, asset{p, info.ModTime(), info.Size()})
+	}
+	sort.Slice(kept, func(i, j int) bool { return kept[i].mod.After(kept[j].mod) })
+	var total int64
+	for _, a := range kept {
+		total += a.size
+		if total > maxBytes {
+			_ = os.Remove(a.path)
+		}
+	}
 }
 
 func normalizeZipPath(p string) string {
@@ -324,11 +502,6 @@ func resolveZipRel(baseMember, target string) string {
 		return normalizeZipPath(target)
 	}
 	return normalizeZipPath(path.Join(dir, target))
-}
-
-func shortHash(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:8])
 }
 
 func runsPlainText(runs []Run) string {

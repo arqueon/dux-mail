@@ -8,9 +8,11 @@ type Options struct {
 	Limit  int
 }
 
-// Warning reports truncation or content blocked for safety or privacy.
+// Warning reports truncation or content blocked for safety or privacy. The UI
+// translates Code and Count; Message is an English fallback.
 type Warning struct {
 	Code    string `json:"code"`
+	Count   int    `json:"count,omitempty"`
 	Message string `json:"message"`
 }
 
@@ -33,10 +35,13 @@ type Run struct {
 	Href      string `json:"href,omitempty"`
 }
 
-// ListItem represents a list row with optional GFM task state.
+// ListItem represents a list row with optional GFM task state. Nested lists
+// are flattened with Depth, so each item carries its own list's numbering.
 type ListItem struct {
 	Checked *bool `json:"checked,omitempty"`
 	Depth   int   `json:"depth,omitempty"`
+	Ordered bool  `json:"ordered,omitempty"`
+	Number  int   `json:"number,omitempty"`
 	Runs    []Run `json:"runs"`
 }
 
@@ -57,7 +62,8 @@ type Block struct {
 	Page     int        `json:"page,omitempty"`
 }
 
-// SheetInfo describes a sheet in a workbook or delimited file.
+// SheetInfo describes a sheet in a workbook or delimited file. Name is empty
+// when the file has none.
 type SheetInfo struct {
 	Index   int    `json:"index"`
 	Name    string `json:"name"`
@@ -65,7 +71,8 @@ type SheetInfo struct {
 	Columns int    `json:"columns"`
 }
 
-// ColumnInfo describes a table column header and numeric hint.
+// ColumnInfo describes a table column header and numeric hint. Name is empty
+// when the file has none; the UI labels it by Index.
 type ColumnInfo struct {
 	Index   int    `json:"index"`
 	Name    string `json:"name"`
@@ -84,7 +91,8 @@ type TableData struct {
 	HasMore     bool         `json:"hasMore"`
 }
 
-// Slide holds the blocks and speaker notes for a single slide.
+// Slide holds the blocks and speaker notes for a single slide. Title is empty
+// when the slide has none.
 type Slide struct {
 	Index  int     `json:"index"`
 	Title  string  `json:"title"`

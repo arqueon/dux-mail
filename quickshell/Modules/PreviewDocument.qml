@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import qs.Common
 import qs.Services
@@ -13,7 +12,9 @@ Item {
 
     property string path: ""
     property string mime: ""
+    property int revision: 0
     property bool outlineOpen: false
+    property var tooltipHost: null
 
     property bool loading: false
     property string errorText: ""
@@ -24,12 +25,25 @@ Item {
     property int requestId: 0
     property int blockPage: 0
     property int pendingLocalJump: -1
+    property bool allSelected: false
 
     readonly property int blockPageSize: 300
     readonly property int pageCount: Math.max(1, Math.ceil(blocks.length / blockPageSize))
     readonly property var visibleBlocks: blocks.slice(blockPage * blockPageSize, (blockPage + 1) * blockPageSize)
     readonly property bool hasOutline: outline.length > 0
     readonly property int sectionCount: outline.length
+
+    signal copiedNotice(string message)
+
+    function showTip(item, text) {
+        if (tooltipHost && typeof tooltipHost.show === "function")
+            tooltipHost.show(item, text, "bottom");
+    }
+
+    function hideTip(item) {
+        if (tooltipHost && typeof tooltipHost.hide === "function")
+            tooltipHost.hide(item);
+    }
 
     function componentFor(bType) {
         switch (bType) {
@@ -55,6 +69,24 @@ Item {
         }
     }
 
+    function warningText(w) {
+        const count = w?.count ?? 0;
+        switch (w?.code) {
+        case "input_truncated":
+            return I18n.tr("Only the beginning of this document is shown", "attachment preview");
+        case "blocks_capped":
+            return I18n.tr("Preview stops at the block limit", "attachment preview");
+        case "remote_image_blocked":
+            return I18n.tr("Remote images blocked: %1", "attachment preview").arg(count);
+        case "asset_escape_blocked":
+            return I18n.tr("Images outside the document folder skipped: %1", "attachment preview").arg(count);
+        case "unsafe_content_omitted":
+            return I18n.tr("Scripts and embedded content omitted: %1", "attachment preview").arg(count);
+        default:
+            return w?.message ?? "";
+        }
+    }
+
     function resetScroll() {
         docFlick.cancelFlick();
         docFlick.isMomentumActive = false;
@@ -64,6 +96,7 @@ Item {
 
     function load() {
         const req = ++requestId;
+        allSelected = false;
         if (path === "") {
             blocks = [];
             outline = [];
@@ -86,7 +119,10 @@ Item {
                 root.errorText = resp?.error ?? I18n.tr("Could not preview this file", "attachment preview");
                 root.blocks = [];
                 root.outline = [];
+                root.warnings = [];
+                root.sourceToggle = false;
                 root.blockPage = 0;
+                root.pendingLocalJump = -1;
                 return;
             }
             const data = resp.result;
@@ -179,42 +215,135 @@ Item {
         docFlick.contentY = Math.max(0, Math.min(maxY, docFlick.contentY + direction * docFlick.height * 0.85));
     }
 
-    onPathChanged: load()
+    function selectAll() {
+        if (blocks.length === 0)
+            return;
+        allSelected = true;
+    }
+
+    function copyAllText() {
+        const txt = PreviewView.blocksToPlainText(blocks);
+        if (txt === "")
+            return;
+        DankMailService.copyText(txt);
+        copiedNotice(I18n.tr("Copied all text", "attachment preview"));
+    }
+
+    function copySelectionOrAll() {
+        const focused = Window.window ? Window.window.activeFocusItem : null;
+        if (!allSelected && focused && focused.selectedText !== undefined) {
+            const sel = PreviewView.cleanSelectedText(focused.selectedText);
+            if (sel !== "") {
+                DankMailService.copyText(sel);
+                copiedNotice(I18n.tr("Copied selection", "attachment preview"));
+                return true;
+            }
+        }
+        copyAllText();
+        return true;
+    }
+
+    function openContextMenu(targetItem, mx, my, linkUrl, selectedText, tableTsv) {
+        const items = [];
+        if (linkUrl && linkUrl !== "") {
+            items.push({
+                "label": I18n.tr("Open link", "context menu"),
+                "icon": "open_in_new",
+                "action": () => DankMailService.openExternalUrl(linkUrl)
+            });
+            items.push({
+                "label": I18n.tr("Copy link", "context menu"),
+                "icon": "link",
+                "sublabel": linkUrl,
+                "action": () => {
+                    DankMailService.copyText(linkUrl);
+                    root.copiedNotice(I18n.tr("Link copied", "context menu"));
+                }
+            });
+            items.push({ "separator": true });
+        }
+        if (selectedText && selectedText !== "") {
+            items.push({
+                "label": I18n.tr("Copy", "context menu"),
+                "icon": "content_copy",
+                "shortcut": "Ctrl+C",
+                "action": () => {
+                    DankMailService.copyText(selectedText);
+                    root.copiedNotice(I18n.tr("Copied selection", "attachment preview"));
+                }
+            });
+        }
+        if (tableTsv && tableTsv !== "") {
+            items.push({
+                "label": I18n.tr("Copy table", "context menu"),
+                "icon": "table_chart",
+                "action": () => {
+                    DankMailService.copyText(tableTsv);
+                    root.copiedNotice(I18n.tr("Copied table (TSV)", "attachment preview"));
+                }
+            });
+        }
+        items.push({
+            "label": I18n.tr("Select all", "context menu"),
+            "icon": "select_all",
+            "shortcut": "Ctrl+A",
+            "action": () => root.selectAll()
+        });
+        items.push({
+            "label": I18n.tr("Copy all text", "context menu"),
+            "icon": "content_copy",
+            "action": () => root.copyAllText()
+        });
+        ctxMenu.openAt(targetItem, mx, my, items);
+    }
+
+    onPathChanged: reloadTimer.restart()
+    onMimeChanged: reloadTimer.restart()
+    onRevisionChanged: load()
+
+    Timer {
+        id: reloadTimer
+
+        interval: 0
+        onTriggered: root.load()
+    }
+
+    DankContextMenu {
+        id: ctxMenu
+    }
 
     Component {
         id: textBlockComp
 
-        TextEdit {
+        PreviewRichText {
             property var blockData: ({})
             property real maxWidth: 600
 
             readonly property string bType: blockData?.type ?? ""
 
             width: maxWidth
-            readOnly: true
-            selectByMouse: true
-            textFormat: TextEdit.RichText
-            wrapMode: TextEdit.Wrap
-            text: PreviewView.runsToRichText(blockData?.runs, String(Theme.primary))
-            color: Theme.surfaceText
-            selectionColor: Theme.primarySelected
-            selectedTextColor: Theme.surfaceText
-            font.family: Theme.fontFamily
+            runs: blockData?.runs
+            allSelected: root.allSelected
             font.pixelSize: {
                 if (bType !== "heading")
                     return Theme.fontSizeMedium;
-                const lvl = blockData?.level ?? 1;
-                if (lvl === 1)
-                    return Theme.fontSizeLarge + 6;
-                if (lvl === 2)
-                    return Theme.fontSizeLarge + 2;
-                return Theme.fontSizeLarge;
+                switch (blockData?.level ?? 1) {
+                case 1:
+                    return Theme.fontSizeXLarge + 4;
+                case 2:
+                    return Theme.fontSizeXLarge;
+                case 3:
+                    return Theme.fontSizeLarge;
+                default:
+                    return Theme.fontSizeMedium;
+                }
             }
             font.weight: bType === "heading" ? Font.Bold : Theme.fontWeight
-            onLinkActivated: link => {
-                if (/^(https?|mailto):/i.test(link))
-                    Qt.openUrlExternally(link);
+            onActiveFocusChanged: {
+                if (activeFocus)
+                    root.allSelected = false;
             }
+            onContextMenuRequested: (src, mx, my, link, sel) => root.openContextMenu(src, mx, my, link, sel, "")
         }
     }
 
@@ -242,7 +371,7 @@ Item {
                 color: Theme.primary
             }
 
-            TextEdit {
+            PreviewRichText {
                 id: quoteEdit
 
                 anchors.left: parent.left
@@ -251,15 +380,16 @@ Item {
                 anchors.leftMargin: Theme.spacingM
                 anchors.rightMargin: Theme.spacingS
                 anchors.topMargin: Theme.spacingS
-                readOnly: true
-                selectByMouse: true
-                textFormat: TextEdit.RichText
-                wrapMode: TextEdit.Wrap
-                text: PreviewView.runsToRichText(quoteBox.blockData?.runs, String(Theme.primary))
+                runs: quoteBox.blockData?.runs
+                allSelected: root.allSelected
                 color: Theme.surfaceVariantText
-                font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSizeMedium
                 font.italic: true
+                onActiveFocusChanged: {
+                    if (activeFocus)
+                        root.allSelected = false;
+                }
+                onContextMenuRequested: (src, mx, my, link, sel) => root.openContextMenu(src, mx, my, link, sel, "")
             }
         }
     }
@@ -277,9 +407,11 @@ Item {
             implicitHeight: codeEdit.contentHeight + Theme.spacingM * 2
             height: implicitHeight
             radius: Theme.cornerRadiusSmall
-            color: Theme.surfaceContainer
+            color: root.allSelected
+                ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.12)
+                : Theme.surfaceContainer
             border.width: 1
-            border.color: Theme.outlineVariant
+            border.color: root.allSelected ? Theme.primary : Theme.outlineVariant
 
             TextEdit {
                 id: codeEdit
@@ -292,6 +424,7 @@ Item {
                 anchors.topMargin: Theme.spacingM
                 readOnly: true
                 selectByMouse: true
+                persistentSelection: true
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
                 text: codeBox.blockData?.text ?? ""
@@ -300,6 +433,19 @@ Item {
                 selectedTextColor: Theme.surfaceText
                 font.family: Theme.monoFontFamily
                 font.pixelSize: Theme.fontSizeSmall
+                onActiveFocusChanged: {
+                    if (activeFocus)
+                        root.allSelected = false;
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.RightButton
+                    onPressed: mouse => {
+                        root.openContextMenu(codeEdit, mouse.x, mouse.y, "", PreviewView.cleanSelectedText(codeEdit.selectedText), "");
+                        mouse.accepted = true;
+                    }
+                }
             }
         }
     }
@@ -335,26 +481,24 @@ Item {
                                 return "☑";
                             if (listRow.modelData.checked === false)
                                 return "☐";
+                            if (listRow.modelData.ordered === true)
+                                return `${listRow.modelData.number ?? (listRow.index + 1)}.`;
                             return listCol.blockData?.ordered ? `${listRow.index + 1}.` : "•";
                         }
                         color: listRow.modelData.checked === true ? Theme.primary : Theme.surfaceVariantText
                         font.pixelSize: Theme.fontSizeMedium
                     }
 
-                    TextEdit {
+                    PreviewRichText {
                         width: Math.max(1, listRow.width - listRow.leftPadding - 28)
-                        readOnly: true
-                        selectByMouse: true
-                        textFormat: TextEdit.RichText
-                        wrapMode: TextEdit.Wrap
-                        text: PreviewView.runsToRichText(listRow.modelData.runs, String(Theme.primary))
-                        color: Theme.surfaceText
-                        font.family: Theme.fontFamily
+                        runs: listRow.modelData.runs
+                        allSelected: root.allSelected
                         font.pixelSize: Theme.fontSizeMedium
-                        onLinkActivated: link => {
-                            if (/^(https?|mailto):/i.test(link))
-                                Qt.openUrlExternally(link);
+                        onActiveFocusChanged: {
+                            if (activeFocus)
+                                root.allSelected = false;
                         }
+                        onContextMenuRequested: (src, mx, my, link, sel) => root.openContextMenu(src, mx, my, link, sel, "")
                     }
                 }
             }
@@ -364,137 +508,9 @@ Item {
     Component {
         id: tableBlockComp
 
-        Rectangle {
-            id: tblBox
-
-            property var blockData: ({})
-            property real maxWidth: 600
-
-            readonly property var headerCells: blockData?.headers ?? []
-            readonly property var bodyRows: (blockData?.rows ?? []).slice(0, 40)
-            readonly property int colCount: {
-                let n = headerCells.length;
-                for (let i = 0; i < bodyRows.length; i++)
-                    n = Math.max(n, (bodyRows[i] ?? []).length);
-                return Math.max(1, n);
-            }
-            readonly property real innerWidth: Math.max(1, width - Theme.spacingS * 2)
-            readonly property real colGap: Theme.spacingS
-            readonly property real minColWidth: 80
-            readonly property real colWidth: Math.max(minColWidth, (innerWidth - colGap * Math.max(0, colCount - 1)) / colCount)
-            readonly property real tableWidth: colCount * colWidth + colGap * Math.max(0, colCount - 1)
-            readonly property bool needsHScroll: tableWidth > innerWidth + 1
-
-            width: maxWidth
-            implicitHeight: tblCol.implicitHeight + Theme.spacingS * 2 + (needsHScroll ? Theme.spacingS + 6 : 0)
-            height: implicitHeight
-            radius: Theme.cornerRadiusSmall
-            color: Theme.surfaceContainer
-            border.width: 1
-            border.color: Theme.outlineVariant
-            clip: true
-
-            Flickable {
-                id: tblFlick
-
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: Theme.spacingS
-                height: tblCol.implicitHeight + (tblBox.needsHScroll ? Theme.spacingS + 6 : 0)
-                flickableDirection: Flickable.HorizontalFlick
-                boundsBehavior: Flickable.StopAtBounds
-                interactive: tblBox.needsHScroll
-                clip: true
-                contentWidth: Math.max(width, tblBox.tableWidth)
-                contentHeight: tblCol.implicitHeight
-
-                WheelHandler {
-                    enabled: tblBox.needsHScroll
-                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                    onWheel: event => {
-                        const dx = event.pixelDelta.x !== 0
-                            ? event.pixelDelta.x
-                            : (event.angleDelta.x !== 0
-                                ? event.angleDelta.x / 2
-                                : ((event.modifiers & Qt.ShiftModifier) ? event.angleDelta.y / 2 : 0));
-                        if (dx === 0) {
-                            event.accepted = false;
-                            return;
-                        }
-                        const maxX = Math.max(0, tblFlick.contentWidth - tblFlick.width);
-                        tblFlick.contentX = Math.max(0, Math.min(maxX, tblFlick.contentX - dx));
-                    }
-                }
-
-                ScrollBar.horizontal: ScrollBar {
-                    id: tblHBar
-
-                    policy: tblBox.needsHScroll ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-                    interactive: true
-                    padding: 0
-                    contentItem: Rectangle {
-                        implicitHeight: 5
-                        radius: 2.5
-                        color: tblHBar.pressed ? Theme.primary : Theme.outlineVariant
-                    }
-                    background: Item {}
-                }
-
-                Column {
-                    id: tblCol
-
-                    width: tblFlick.contentWidth
-                    spacing: Theme.spacingXS
-
-                    Row {
-                        visible: tblBox.headerCells.length > 0
-                        width: tblCol.width
-                        spacing: tblBox.colGap
-
-                        Repeater {
-                            model: tblBox.headerCells
-
-                            StyledText {
-                                required property string modelData
-
-                                width: tblBox.colWidth
-                                text: modelData
-                                color: Theme.surfaceText
-                                font.pixelSize: Theme.fontSizeSmall
-                                font.weight: Font.Bold
-                                wrapMode: Text.Wrap
-                            }
-                        }
-                    }
-
-                    Repeater {
-                        model: tblBox.bodyRows
-
-                        Row {
-                            id: tRow
-
-                            required property var modelData
-                            width: tblCol.width
-                            spacing: tblBox.colGap
-
-                            Repeater {
-                                model: tRow.modelData ?? []
-
-                                StyledText {
-                                    required property string modelData
-
-                                    width: tblBox.colWidth
-                                    text: modelData
-                                    color: Theme.surfaceVariantText
-                                    font.pixelSize: Theme.fontSizeSmall
-                                    wrapMode: Text.Wrap
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        PreviewTableBlock {
+            allSelected: root.allSelected
+            onContextMenuRequested: (src, mx, my, tsv) => root.openContextMenu(src, mx, my, "", "", tsv)
         }
     }
 
@@ -559,60 +575,16 @@ Item {
         }
     }
 
-    Rectangle {
+    PreviewOutline {
         id: outlinePanel
 
         visible: root.outlineOpen && root.hasOutline
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.left: parent.left
-        width: visible ? Math.min(240, Math.max(130, root.width * 0.35)) : 0
-        color: Theme.surfaceContainer
-        radius: Theme.cornerRadiusSmall
-        border.width: 1
-        border.color: Theme.outlineVariant
-
-        DankListView {
-            anchors.fill: parent
-            anchors.margins: Theme.spacingXS
-            clip: true
-            model: root.outline
-            spacing: 2
-
-            delegate: Rectangle {
-                id: secRow
-
-                required property var modelData
-
-                width: ListView.view ? ListView.view.width : 0
-                height: Math.max(28, secText.implicitHeight + Theme.spacingXS * 2)
-                radius: Theme.cornerRadiusSmall
-                color: secMouse.containsMouse ? Theme.surfaceContainerHigh : "transparent"
-
-                StyledText {
-                    id: secText
-
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.leftMargin: Theme.spacingS + Math.max(0, Math.min((secRow.modelData.level ?? 1) - 1, 4)) * Theme.spacingM
-                    anchors.rightMargin: Theme.spacingS
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: secRow.modelData.title ?? ""
-                    color: Theme.surfaceText
-                    font.pixelSize: Theme.fontSizeSmall
-                    elide: Text.ElideRight
-                }
-
-                MouseArea {
-                    id: secMouse
-
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.jumpToBlock(secRow.modelData.target ?? 0)
-                }
-            }
-        }
+        items: root.outline
+        baseLevel: 1
+        onActivated: (index, item) => root.jumpToBlock(item.target ?? 0)
     }
 
     Item {
@@ -638,9 +610,11 @@ Item {
             StyledText {
                 id: warnText
 
-                anchors.fill: parent
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
                 anchors.margins: Theme.spacingS
-                text: root.warnings.map(w => w.message).join(" · ")
+                text: root.warnings.map(w => root.warningText(w)).filter(t => t !== "").join(" · ")
                 color: Theme.surfaceVariantText
                 font.pixelSize: Theme.fontSizeSmall
                 wrapMode: Text.Wrap
@@ -660,6 +634,22 @@ Item {
             contentWidth: width
             contentHeight: docColumn.implicitHeight + Theme.spacingL
             visible: !root.loading && root.errorText === ""
+
+            MouseArea {
+                z: -1
+                width: docFlick.width
+                height: Math.max(docFlick.height, docFlick.contentHeight)
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                onPressed: mouse => {
+                    if (mouse.button === Qt.RightButton) {
+                        root.openContextMenu(this, mouse.x, mouse.y, "", "", "");
+                        mouse.accepted = true;
+                    } else {
+                        root.allSelected = false;
+                        mouse.accepted = false;
+                    }
+                }
+            }
 
             Column {
                 id: docColumn
@@ -705,11 +695,14 @@ Item {
             spacing: Theme.spacingS
 
             DankActionButton {
+                id: prevSecBtn
                 buttonSize: 28
                 iconSize: 16
                 iconName: "chevron_left"
                 enabled: root.blockPage > 0
                 onClicked: root.goToPage(root.blockPage - 1)
+                onEntered: root.showTip(prevSecBtn, I18n.tr("Previous section", "attachment preview"))
+                onExited: root.hideTip(prevSecBtn)
             }
 
             StyledText {
@@ -722,11 +715,14 @@ Item {
             }
 
             DankActionButton {
+                id: nextSecBtn
                 buttonSize: 28
                 iconSize: 16
                 iconName: "chevron_right"
                 enabled: root.blockPage < root.pageCount - 1
                 onClicked: root.goToPage(root.blockPage + 1)
+                onEntered: root.showTip(nextSecBtn, I18n.tr("Next section", "attachment preview"))
+                onExited: root.hideTip(nextSecBtn)
             }
         }
 

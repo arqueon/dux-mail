@@ -1,16 +1,20 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import qs.Common
 import qs.Services
 import qs.Widgets
+import "../Common/PreviewView.js" as PreviewView
 
 Item {
     id: root
 
     property string path: ""
     property string mime: ""
+    property int revision: 0
+    property var tooltipHost: null
 
     property bool loading: false
     property string errorText: ""
@@ -26,17 +30,49 @@ Item {
     property int sortCol: -1
     property bool sortDesc: false
     property int requestId: 0
+    property bool allSelected: false
 
     readonly property int pageSize: 500
     readonly property real colWidth: 160
+    readonly property real indexWidth: 56
+    readonly property real headerHeight: 34
+    readonly property real rowHeight: 30
+    readonly property real tableWidth: Math.max(width, columns.length * colWidth + indexWidth)
+
+    signal copiedNotice(string message)
+
+    function showTip(item, text) {
+        if (tooltipHost && typeof tooltipHost.show === "function")
+            tooltipHost.show(item, text, "bottom");
+    }
+
+    function hideTip(item) {
+        if (tooltipHost && typeof tooltipHost.hide === "function")
+            tooltipHost.hide(item);
+    }
+
+    function clearFile() {
+        sourceToggle = false;
+        sheets = [];
+        activeSheet = 0;
+        columns = [];
+        rawRows = [];
+        displayRows = [];
+        rowOffset = 0;
+        totalRows = 0;
+        hasMore = false;
+        sortCol = -1;
+        sortDesc = false;
+        allSelected = false;
+    }
 
     function load(sheetIdx, offset) {
         const req = ++requestId;
+        allSelected = false;
         if (path === "") {
-            columns = [];
-            rawRows = [];
-            displayRows = [];
-            sheets = [];
+            loading = false;
+            errorText = "";
+            clearFile();
             return;
         }
         loading = true;
@@ -52,9 +88,7 @@ Item {
             root.loading = false;
             if (!resp || resp.error || !resp.result || !resp.result.table) {
                 root.errorText = resp?.error ?? I18n.tr("Could not preview this file", "attachment preview");
-                root.columns = [];
-                root.rawRows = [];
-                root.displayRows = [];
+                root.clearFile();
                 return;
             }
             const data = resp.result;
@@ -71,6 +105,7 @@ Item {
             root.sortDesc = false;
             root.displayRows = root.rawRows;
             rowList.positionViewAtBeginning();
+            hScroll.contentX = 0;
         });
     }
 
@@ -129,14 +164,85 @@ Item {
 
     function nextRows() {
         if (hasMore)
-            load(activeSheet, rowOffset + pageSize);
+            load(activeSheet, rowOffset + Math.max(1, rawRows.length));
     }
 
     function scrollPage(direction) {
         rowList.contentY = Math.max(0, Math.min(Math.max(0, rowList.contentHeight - rowList.height), rowList.contentY + direction * rowList.height * 0.85));
     }
 
-    onPathChanged: load(0, 0)
+    function selectAll() {
+        if (columns.length === 0 && displayRows.length === 0)
+            return;
+        allSelected = true;
+    }
+
+    function copyAllText() {
+        const tsv = PreviewView.tableToTSV(columns, displayRows, I18n.tr("Column", "attachment preview"));
+        if (tsv === "")
+            return;
+        DankMailService.copyText(tsv);
+        copiedNotice(I18n.tr("Copied table (TSV)", "attachment preview"));
+    }
+
+    function copySelectionOrAll() {
+        copyAllText();
+        return true;
+    }
+
+    function openCellMenu(targetItem, mx, my, cellText, rowCells) {
+        const items = [];
+        if (cellText !== undefined && cellText !== null && String(cellText) !== "") {
+            items.push({
+                "label": I18n.tr("Copy cell", "context menu"),
+                "icon": "content_copy",
+                "action": () => {
+                    DankMailService.copyText(String(cellText));
+                    root.copiedNotice(I18n.tr("Copied cell", "attachment preview"));
+                }
+            });
+        }
+        if (rowCells && rowCells.length > 0) {
+            items.push({
+                "label": I18n.tr("Copy row", "context menu"),
+                "icon": "view_stream",
+                "action": () => {
+                    DankMailService.copyText(PreviewView.rowToTSV(rowCells));
+                    root.copiedNotice(I18n.tr("Copied row", "attachment preview"));
+                }
+            });
+        }
+        if (items.length > 0)
+            items.push({ "separator": true });
+        items.push({
+            "label": I18n.tr("Select all", "context menu"),
+            "icon": "select_all",
+            "shortcut": "Ctrl+A",
+            "action": () => root.selectAll()
+        });
+        items.push({
+            "label": I18n.tr("Copy all text", "context menu"),
+            "icon": "table_chart",
+            "sublabel": "TSV",
+            "action": () => root.copyAllText()
+        });
+        ctxMenu.openAt(targetItem, mx, my, items);
+    }
+
+    onPathChanged: reloadTimer.restart()
+    onMimeChanged: reloadTimer.restart()
+    onRevisionChanged: load(activeSheet, rowOffset)
+
+    Timer {
+        id: reloadTimer
+
+        interval: 0
+        onTriggered: root.load(0, 0)
+    }
+
+    DankContextMenu {
+        id: ctxMenu
+    }
 
     Flickable {
         id: sheetTabs
@@ -177,7 +283,7 @@ Item {
                         id: tabLabel
 
                         anchors.centerIn: parent
-                        text: tabChip.modelData.name ?? ""
+                        text: tabChip.modelData.name || I18n.tr("Sheet %1", "attachment preview").arg(tabChip.index + 1)
                         color: tabChip.selected ? Theme.onPrimaryContainer : Theme.surfaceText
                         font.pixelSize: Theme.fontSizeSmall
                         font.weight: tabChip.selected ? Font.Medium : Theme.fontWeight
@@ -206,24 +312,41 @@ Item {
         anchors.bottom: footerBar.visible ? footerBar.top : parent.bottom
         anchors.bottomMargin: footerBar.visible ? Theme.spacingXS : 0
         clip: true
-        contentWidth: Math.max(width, root.columns.length * root.colWidth + 56)
+        contentWidth: root.tableWidth
         contentHeight: height
         flickableDirection: Flickable.HorizontalFlick
+        boundsBehavior: Flickable.StopAtBounds
         visible: !root.loading && root.errorText === ""
+
+        ScrollBar.horizontal: ScrollBar {
+            id: tableHBar
+
+            policy: root.tableWidth > hScroll.width + 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+            interactive: true
+            padding: 0
+            contentItem: Rectangle {
+                implicitHeight: 5
+                radius: 2.5
+                color: tableHBar.pressed ? Theme.primary : Theme.outlineVariant
+            }
+            background: Item {}
+        }
 
         Rectangle {
             id: headerBg
 
             width: hScroll.contentWidth
-            height: 32
-            color: Theme.surfaceContainerHigh
+            height: root.headerHeight
+            color: root.allSelected
+                ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.22)
+                : Theme.surfaceContainerHigh
             radius: Theme.cornerRadiusSmall
 
             Row {
                 anchors.fill: parent
 
                 StyledText {
-                    width: 56
+                    width: root.indexWidth
                     height: parent.height
                     text: "#"
                     color: Theme.surfaceVariantText
@@ -254,8 +377,8 @@ Item {
 
                             StyledText {
                                 Layout.fillWidth: true
-                                text: colHead.modelData.name ?? ""
-                                color: Theme.surfaceText
+                                text: colHead.modelData.name || I18n.tr("Column %1", "attachment preview").arg(colHead.index + 1)
+                                color: root.sortCol === colHead.index ? Theme.primary : Theme.surfaceText
                                 font.pixelSize: Theme.fontSizeSmall
                                 font.weight: Font.Bold
                                 elide: Text.ElideRight
@@ -291,6 +414,7 @@ Item {
             anchors.left: parent.left
             width: hScroll.contentWidth
             anchors.bottom: parent.bottom
+            anchors.bottomMargin: tableHBar.policy === ScrollBar.AlwaysOn ? 8 : 0
             clip: true
             model: root.displayRows
 
@@ -301,14 +425,16 @@ Item {
                 required property int index
 
                 width: hScroll.contentWidth
-                height: 30
-                color: index % 2 === 0 ? "transparent" : Theme.surfaceContainer
+                height: root.rowHeight
+                color: root.allSelected
+                    ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, index % 2 === 0 ? 0.14 : 0.2)
+                    : (index % 2 === 0 ? "transparent" : Theme.surfaceContainer)
 
                 Row {
                     anchors.fill: parent
 
                     StyledText {
-                        width: 56
+                        width: root.indexWidth
                         height: parent.height
                         text: String(root.rowOffset + dataRow.index + 1)
                         color: Theme.surfaceVariantText
@@ -321,20 +447,40 @@ Item {
                     Repeater {
                         model: dataRow.modelData ?? []
 
-                        StyledText {
+                        Item {
+                            id: cellBox
+
                             required property string modelData
                             required property int index
 
                             width: root.colWidth
-                            height: parent.height
-                            leftPadding: Theme.spacingS
-                            rightPadding: Theme.spacingS
-                            text: modelData
-                            color: Theme.surfaceText
-                            font.pixelSize: Theme.fontSizeSmall
-                            horizontalAlignment: (root.columns[index]?.numeric === true) ? Text.AlignRight : Text.AlignLeft
-                            verticalAlignment: Text.AlignVCenter
-                            elide: Text.ElideRight
+                            height: dataRow.height
+
+                            StyledText {
+                                anchors.fill: parent
+                                leftPadding: Theme.spacingS
+                                rightPadding: Theme.spacingS
+                                text: cellBox.modelData
+                                color: Theme.surfaceText
+                                font.pixelSize: Theme.fontSizeSmall
+                                horizontalAlignment: (root.columns[cellBox.index]?.numeric === true) ? Text.AlignRight : Text.AlignLeft
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                onPressed: mouse => {
+                                    if (mouse.button === Qt.RightButton) {
+                                        root.openCellMenu(cellBox, mouse.x, mouse.y, cellBox.modelData, dataRow.modelData);
+                                        mouse.accepted = true;
+                                    } else {
+                                        root.allSelected = false;
+                                        mouse.accepted = false;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -352,12 +498,15 @@ Item {
         spacing: Theme.spacingS
 
         DankActionButton {
+            id: prevRowsBtn
             visible: root.rowOffset > 0 || root.hasMore
             buttonSize: 28
             iconSize: 16
             iconName: "chevron_left"
             enabled: root.rowOffset > 0
             onClicked: root.prevRows()
+            onEntered: root.showTip(prevRowsBtn, I18n.tr("Previous rows", "attachment preview"))
+            onExited: root.hideTip(prevRowsBtn)
         }
 
         StyledText {
@@ -374,12 +523,15 @@ Item {
         }
 
         DankActionButton {
+            id: nextRowsBtn
             visible: root.rowOffset > 0 || root.hasMore
             buttonSize: 28
             iconSize: 16
             iconName: "chevron_right"
             enabled: root.hasMore
             onClicked: root.nextRows()
+            onEntered: root.showTip(nextRowsBtn, I18n.tr("Next rows", "attachment preview"))
+            onExited: root.hideTip(nextRowsBtn)
         }
     }
 

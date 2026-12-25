@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	xhtml "golang.org/x/net/html"
@@ -42,12 +43,14 @@ func inspectHTML(path string) (Result, error) {
 	if w.omittedActive > 0 {
 		warnings = append(warnings, Warning{
 			Code:    "unsafe_content_omitted",
+			Count:   w.omittedActive,
 			Message: fmt.Sprintf("Omitted %d active or embedded element(s).", w.omittedActive),
 		})
 	}
 	if w.remoteImages > 0 {
 		warnings = append(warnings, Warning{
 			Code:    "remote_image_blocked",
+			Count:   w.remoteImages,
 			Message: fmt.Sprintf("Blocked %d remote image(s) to avoid network requests.", w.remoteImages),
 		})
 	}
@@ -83,6 +86,7 @@ func (w *htmlWalker) addBlock(b Block) bool {
 		w.capped = true
 		return false
 	}
+	b.Runs = tidyRuns(b.Runs)
 	w.blocks = append(w.blocks, b)
 	return true
 }
@@ -157,8 +161,52 @@ func (w *htmlWalker) walk(n *xhtml.Node, depth int) {
 			return
 		}
 	}
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		w.walk(c, depth+1)
+	if n.Type != xhtml.ElementNode {
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			w.walk(c, depth+1)
+		}
+		return
+	}
+	w.walkMixed(n, depth)
+}
+
+var htmlInlineTags = map[string]bool{
+	"a": true, "span": true, "b": true, "strong": true, "i": true, "em": true,
+	"u": true, "ins": true, "del": true, "s": true, "code": true, "kbd": true,
+	"samp": true, "br": true, "small": true, "sub": true, "sup": true,
+	"mark": true, "abbr": true, "cite": true, "q": true, "label": true,
+	"font": true, "big": true, "tt": true, "var": true, "time": true, "img": true,
+}
+
+func isInlineNode(c *xhtml.Node) bool {
+	switch c.Type {
+	case xhtml.TextNode:
+		return true
+	case xhtml.ElementNode:
+		return htmlInlineTags[strings.ToLower(c.Data)]
+	}
+	return false
+}
+
+func (w *htmlWalker) walkMixed(n *xhtml.Node, depth int) {
+	c := n.FirstChild
+	for c != nil {
+		if !isInlineNode(c) {
+			w.walk(c, depth+1)
+			c = c.NextSibling
+			continue
+		}
+		var imgs []Block
+		var runs []Run
+		for ; c != nil && isInlineNode(c); c = c.NextSibling {
+			runs = append(runs, w.collectNode(c, htmlInline{}, depth+1, &imgs)...)
+		}
+		if strings.TrimSpace(runsPlainText(runs)) != "" {
+			w.addBlock(Block{Type: "paragraph", Runs: runs})
+		}
+		for _, img := range imgs {
+			w.addBlock(img)
+		}
 	}
 }
 
@@ -173,52 +221,58 @@ func (w *htmlWalker) collectInline(n *xhtml.Node, st htmlInline, depth int, imgs
 		return runs
 	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		switch c.Type {
-		case xhtml.TextNode:
-			if v := collapseWS(c.Data); v != "" {
-				runs = append(runs, Run{Text: v, Bold: st.bold, Italic: st.italic, Underline: st.underline, Strike: st.strike, Code: st.code, Href: st.href})
-			}
-		case xhtml.ElementNode:
-			tag := strings.ToLower(c.Data)
-			if htmlOmittedTags[tag] {
-				w.omittedActive++
-				continue
-			}
-			next := st
-			switch tag {
-			case "strong", "b":
-				next.bold = true
-			case "em", "i":
-				next.italic = true
-			case "u", "ins":
-				next.underline = true
-			case "del", "s":
-				next.strike = true
-			case "code", "kbd", "samp":
-				next.code = true
-			case "a":
-				next.href = sanitizeHref(htmlAttr(c, "href"))
-			case "br":
-				runs = append(runs, Run{Text: "\n"})
-				continue
-			case "img":
-				src := htmlAttr(c, "src")
-				alt := strings.TrimSpace(htmlAttr(c, "alt"))
-				resolved, dec := resolveLocalAsset(w.docDir, src)
-				if dec == assetAllowed && imgs != nil {
-					*imgs = append(*imgs, Block{Type: "image", Src: resolved, Alt: alt})
-				} else {
-					if dec == assetBlockedRemote {
-						w.remoteImages++
-					}
-					if alt != "" {
-						runs = append(runs, Run{Text: "[" + alt + "]", Italic: true})
-					}
-				}
-				continue
-			}
-			runs = append(runs, w.collectInline(c, next, depth+1, imgs)...)
+		runs = append(runs, w.collectNode(c, st, depth, imgs)...)
+	}
+	return runs
+}
+
+func (w *htmlWalker) collectNode(c *xhtml.Node, st htmlInline, depth int, imgs *[]Block) []Run {
+	var runs []Run
+	switch c.Type {
+	case xhtml.TextNode:
+		if v := collapseWS(c.Data); v != "" {
+			runs = append(runs, Run{Text: v, Bold: st.bold, Italic: st.italic, Underline: st.underline, Strike: st.strike, Code: st.code, Href: st.href})
 		}
+	case xhtml.ElementNode:
+		tag := strings.ToLower(c.Data)
+		if htmlOmittedTags[tag] {
+			w.omittedActive++
+			return runs
+		}
+		next := st
+		switch tag {
+		case "strong", "b":
+			next.bold = true
+		case "em", "i":
+			next.italic = true
+		case "u", "ins":
+			next.underline = true
+		case "del", "s":
+			next.strike = true
+		case "code", "kbd", "samp":
+			next.code = true
+		case "a":
+			next.href = sanitizeHref(htmlAttr(c, "href"))
+		case "br":
+			runs = append(runs, Run{Text: "\n"})
+			return runs
+		case "img":
+			src := htmlAttr(c, "src")
+			alt := strings.TrimSpace(htmlAttr(c, "alt"))
+			resolved, dec := resolveLocalAsset(w.docDir, src)
+			if dec == assetAllowed && imgs != nil {
+				*imgs = append(*imgs, Block{Type: "image", Src: resolved, Alt: alt})
+			} else {
+				if dec == assetBlockedRemote {
+					w.remoteImages++
+				}
+				if alt != "" {
+					runs = append(runs, Run{Text: "[" + alt + "]", Italic: true})
+				}
+			}
+			return runs
+		}
+		runs = append(runs, w.collectInline(c, next, depth+1, imgs)...)
 	}
 	return runs
 }
@@ -246,31 +300,45 @@ func (w *htmlWalker) collectList(listNode *xhtml.Node, listDepth, domDepth int) 
 	if listDepth > 8 {
 		listDepth = 8
 	}
+	ordered := strings.EqualFold(listNode.Data, "ol")
+	number := 1
+	if n, err := strconv.Atoi(strings.TrimSpace(htmlAttr(listNode, "start"))); ordered && err == nil {
+		number = n
+	}
 	var items []ListItem
+	addItem := func(runs []Run) {
+		item := ListItem{Depth: listDepth, Runs: tidyRuns(runs), Ordered: ordered}
+		if ordered {
+			item.Number = number
+			number++
+		}
+		items = append(items, item)
+	}
 	for c := listNode.FirstChild; c != nil; c = c.NextSibling {
 		if c.Type != xhtml.ElementNode || !strings.EqualFold(c.Data, "li") {
 			continue
 		}
 		var runs []Run
+		numbered := false
 		for gc := c.FirstChild; gc != nil; gc = gc.NextSibling {
 			if gc.Type == xhtml.ElementNode && (strings.EqualFold(gc.Data, "ul") || strings.EqualFold(gc.Data, "ol")) {
 				if strings.TrimSpace(runsPlainText(runs)) != "" {
-					items = append(items, ListItem{Depth: listDepth, Runs: runs})
+					addItem(runs)
+					numbered = true
 					runs = nil
 				}
 				items = append(items, w.collectList(gc, listDepth+1, domDepth+1)...)
 				continue
 			}
-			if gc.Type == xhtml.TextNode {
-				if v := collapseWS(gc.Data); v != "" {
-					runs = append(runs, Run{Text: v})
-				}
-			} else if gc.Type == xhtml.ElementNode && !htmlOmittedTags[strings.ToLower(gc.Data)] {
-				runs = append(runs, w.collectInline(gc, htmlInline{}, domDepth+1, nil)...)
-			}
+			runs = append(runs, w.collectNode(gc, htmlInline{}, domDepth+1, nil)...)
 		}
 		if strings.TrimSpace(runsPlainText(runs)) != "" {
-			items = append(items, ListItem{Depth: listDepth, Runs: runs})
+			if numbered {
+				// Text after a nested list continues the same <li>.
+				items = append(items, ListItem{Depth: listDepth, Runs: tidyRuns(runs)})
+			} else {
+				addItem(runs)
+			}
 		}
 	}
 	return items
@@ -384,7 +452,10 @@ func htmlExtractText(n *xhtml.Node) string {
 func collapseWS(s string) string {
 	fields := strings.Fields(s)
 	if len(fields) == 0 {
-		return ""
+		if s == "" {
+			return ""
+		}
+		return " "
 	}
 	out := strings.Join(fields, " ")
 	if strings.HasPrefix(s, " ") || strings.HasPrefix(s, "\t") || strings.HasPrefix(s, "\n") {
@@ -392,6 +463,30 @@ func collapseWS(s string) string {
 	}
 	if strings.HasSuffix(s, " ") || strings.HasSuffix(s, "\t") || strings.HasSuffix(s, "\n") {
 		out = out + " "
+	}
+	return out
+}
+
+func tidyRuns(runs []Run) []Run {
+	out := runs[:0]
+	atBreak := true
+	for _, r := range runs {
+		if atBreak {
+			r.Text = strings.TrimLeft(r.Text, " ")
+		}
+		if r.Text == "" {
+			continue
+		}
+		atBreak = strings.HasSuffix(r.Text, " ") || strings.HasSuffix(r.Text, "\n")
+		out = append(out, r)
+	}
+	for len(out) > 0 {
+		last := &out[len(out)-1]
+		last.Text = strings.TrimRight(last.Text, " ")
+		if last.Text != "" {
+			break
+		}
+		out = out[:len(out)-1]
 	}
 	return out
 }

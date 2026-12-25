@@ -3,8 +3,8 @@ package previewdoc
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -12,7 +12,9 @@ const (
 	defaultTextMaxBytes  = 256 << 10
 	defaultTextLineLimit = 500
 	maxTextLineLimit     = 2000
-	maxTextBytesCap      = 1 << 20
+	maxTextBytesCap      = 2 << 20
+	previewMaxScanLines  = 100000
+	previewMaxScanBytes  = 32 << 20
 )
 
 // TextPageResult holds a line-paginated plain-text preview response.
@@ -25,9 +27,46 @@ type TextPageResult struct {
 	Lines      int    `json:"lines"`
 	TotalLines int    `json:"totalLines"`
 	HasMore    bool   `json:"hasMore"`
+	ScanCapped bool   `json:"scanCapped,omitempty"`
 }
 
-// ReadTextPage reads a line-paginated UTF-8 window from a regular file.
+func trimPartialRune(data []byte) []byte {
+	for cut := 0; cut < utf8.UTFMax && cut < len(data); cut++ {
+		if utf8.Valid(data[len(data)-1-cut:]) {
+			return data
+		}
+		if utf8.RuneStart(data[len(data)-1-cut]) {
+			return data[:len(data)-1-cut]
+		}
+	}
+	return data
+}
+
+func readPreviewLine(reader *bufio.Reader, keep bool, keepMax int) ([]byte, int, error) {
+	var line []byte
+	total := 0
+	for {
+		frag, err := reader.ReadSlice('\n')
+		total += len(frag)
+		if keep && len(line) < keepMax {
+			room := keepMax - len(line)
+			if len(frag) < room {
+				room = len(frag)
+			}
+			line = append(line, frag[:room]...)
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			if total >= previewMaxScanBytes {
+				return line, total, nil
+			}
+			continue
+		}
+		return line, total, err
+	}
+}
+
+// ReadTextPage reads a line-paginated UTF-8 window from a regular file using
+// bounded ReadSlice scanning so huge single-line files cannot exhaust memory.
 func ReadTextPage(path string, lineOffset, lineLimit, maxBytes int) (TextPageResult, error) {
 	f, info, err := openRegular(path)
 	if err != nil {
@@ -49,12 +88,13 @@ func ReadTextPage(path string, lineOffset, lineLimit, maxBytes int) (TextPageRes
 		maxBytes = maxTextBytesCap
 	}
 
-	probe := make([]byte, 8192)
-	pn, perr := f.Read(probe)
-	if perr != nil && perr != io.EOF {
-		return TextPageResult{}, perr
+	sniff := make([]byte, 8*1024)
+	sn, serr := io.ReadFull(f, sniff)
+	if serr != nil && !errors.Is(serr, io.EOF) && !errors.Is(serr, io.ErrUnexpectedEOF) {
+		return TextPageResult{}, serr
 	}
-	if bytes.IndexByte(probe[:pn], 0) >= 0 {
+	sniff = trimPartialRune(sniff[:sn])
+	if bytes.IndexByte(sniff, 0) >= 0 || !utf8.Valid(sniff) {
 		return TextPageResult{
 			Binary: true,
 			Size:   info.Size(),
@@ -65,52 +105,119 @@ func ReadTextPage(path string, lineOffset, lineLimit, maxBytes int) (TextPageRes
 	}
 
 	reader := bufio.NewReaderSize(f, 32*1024)
-	var out strings.Builder
-	totalLines := 0
-	emitted := 0
-	truncated := false
-	hasMore := false
+	var (
+		totalLines int
+		lineCount  int
+		scanned    int
+		buf        bytes.Buffer
+		pageCapped bool
+		hasMore    bool
+		scanCapped bool
+	)
 
 	for {
-		line, rerr := reader.ReadBytes('\n')
-		if len(line) > 0 {
-			if totalLines >= lineOffset {
-				if emitted < lineLimit && out.Len()+len(line) <= maxBytes {
-					if bytes.IndexByte(line, 0) >= 0 {
-						return TextPageResult{
-							Binary: true,
-							Size:   info.Size(),
-						}, nil
-					}
-					if !utf8.Valid(line) {
-						out.WriteString(strings.ToValidUTF8(string(line), "\uFFFD"))
-					} else {
-						out.Write(line)
-					}
-					emitted++
-				} else {
-					hasMore = true
-					truncated = true
-				}
-			}
-			totalLines++
-		}
-		if rerr == io.EOF {
+		idx := totalLines
+		inPage := idx >= lineOffset && lineCount < lineLimit && !pageCapped
+		line, n, readErr := readPreviewLine(reader, inPage, maxBytes+1)
+		if n == 0 && errors.Is(readErr, io.EOF) {
 			break
 		}
-		if rerr != nil {
-			return TextPageResult{}, rerr
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return TextPageResult{}, readErr
+		}
+		scanned += n
+		totalLines++
+
+		switch {
+		case inPage && buf.Len()+len(line) > maxBytes && lineCount > 0:
+			pageCapped = true
+			hasMore = true
+		case inPage:
+			if bytes.IndexByte(line, 0) >= 0 {
+				return TextPageResult{
+					Binary: true,
+					Size:   info.Size(),
+				}, nil
+			}
+			if len(line) > maxBytes {
+				line = trimPartialRune(line[:maxBytes])
+				pageCapped = true
+				hasMore = true
+			}
+			if !utf8.Valid(line) {
+				buf.Write(bytes.ToValidUTF8(line, []byte("\uFFFD")))
+			} else {
+				buf.Write(line)
+			}
+			lineCount++
+		case idx >= lineOffset:
+			hasMore = true
+		}
+
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if totalLines >= previewMaxScanLines || scanned >= previewMaxScanBytes {
+			if _, err := reader.Peek(1); err == nil {
+				scanCapped = true
+			}
+			break
 		}
 	}
 
 	return TextPageResult{
-		Text:       out.String(),
+		Text:       buf.String(),
 		Binary:     false,
-		Truncated:  truncated || lineOffset > 0,
+		Truncated:  hasMore || pageCapped || lineOffset > 0,
 		Size:       info.Size(),
 		LineOffset: lineOffset,
-		Lines:      emitted,
+		Lines:      lineCount,
 		TotalLines: totalLines,
 		HasMore:    hasMore,
+		ScanCapped: scanCapped,
+	}, nil
+}
+
+// ReadTextAll reads up to maxBytes of a plain-text file (for "Copy all text"
+// in text attachment previews). Truncated reports if the file exceeded the cap.
+func ReadTextAll(path string, maxBytes int) (TextPageResult, error) {
+	f, info, err := openRegular(path)
+	if err != nil {
+		return TextPageResult{}, err
+	}
+	defer f.Close()
+
+	if maxBytes <= 0 || maxBytes > maxTextBytesCap {
+		maxBytes = maxTextBytesCap
+	}
+	buf := make([]byte, maxBytes+1)
+	n, rerr := io.ReadFull(f, buf)
+	if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+		return TextPageResult{}, rerr
+	}
+	data := buf[:n]
+	truncated := n > maxBytes
+	if truncated {
+		data = trimPartialRune(data[:maxBytes])
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return TextPageResult{Binary: true, Size: info.Size()}, nil
+	}
+	if !utf8.Valid(data) {
+		data = bytes.ToValidUTF8(data, []byte("\uFFFD"))
+	}
+	lines := bytes.Count(data, []byte{'\n'})
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		lines++
+	}
+	return TextPageResult{
+		Text:       string(data),
+		Binary:     false,
+		Truncated:  truncated,
+		Size:       info.Size(),
+		LineOffset: 0,
+		Lines:      lines,
+		TotalLines: lines,
+		HasMore:    truncated,
 	}, nil
 }
