@@ -6,7 +6,7 @@ pkgdesc="Multi-account Linux mail app (Gmail, Graph, IMAP/SMTP) with Go daemon, 
 arch=('x86_64' 'aarch64')
 url="https://github.com/arqueon/dux-mail"
 license=('GPL-3.0-or-later')
-depends=('quickshell' 'xdg-utils' 'desktop-file-utils')
+depends=('dux-qt-runtime' 'qt6-declarative' 'xdg-utils' 'desktop-file-utils')
 makedepends=('go>=2:1.27')
 optdepends=(
   'gnome-keyring: Secret Service storage for tokens and passwords'

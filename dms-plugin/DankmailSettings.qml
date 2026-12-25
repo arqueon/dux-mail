@@ -88,7 +88,7 @@ PluginSettings {
 
                 StyledText {
                     width: parent.width
-                    text: I18n.trFor("dankmailUnread", "This plugin cannot work without the Dux Mail app (dmail daemon). Runtime dependencies: quickshell, xdg-utils, and optional gnome-keyring (source builds also need go >= 1.25 and git). Arch/AUR: paru -S dux-mail && systemctl --user enable --now dmail. From source: git clone https://github.com/arqueon/dux-mail && cd dux-mail && make build && make install PREFIX=~/.local && make install-systemd && systemctl --user enable --now dmail.")
+                    text: I18n.trFor("dankmailUnread", "This plugin cannot work without the Dux Mail app (dmail daemon). Runtime dependencies: dux-qt-runtime (or quickshell), xdg-utils, and optional gnome-keyring (source builds also need go >= 1.27 and git). Arch/AUR: paru -S dux-mail && systemctl --user enable --now dmail. From source: git clone https://github.com/arqueon/dux-mail && cd dux-mail && make build && make install PREFIX=~/.local && make install-systemd && systemctl --user enable --now dmail.")
                     font.pixelSize: Theme.fontSizeSmall
                     color: Theme.surfaceVariantText
                     wrapMode: Text.WordWrap

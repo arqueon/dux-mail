@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"os/signal"
 	gosync "sync"
 	"sync/atomic"
@@ -338,20 +337,20 @@ func (d *daemon) startUI(hidden bool) {
 		return
 	}
 	if os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") == "" {
-		slog.Info("no graphical display detected; skipping quickshell UI (daemon stays active headless)")
+		slog.Info("no graphical display detected; skipping UI (daemon stays active headless)")
 		return
 	}
-	cmd := exec.CommandContext(d.rootCtx, "qs", "-p", d.shellDir)
+	cmd, runtimeName := uiRuntimeCommand(d.rootCtx, d.shellDir)
 	cmd.Env = os.Environ()
 	if hidden {
 		cmd.Env = append(cmd.Env, "DMAIL_START_HIDDEN=1")
 	}
 	if err := cmd.Start(); err != nil {
-		slog.Warn("quickshell not started", "err", err)
+		slog.Warn("ui not started", "runtime", runtimeName, "err", err)
 		return
 	}
 	d.uiProc = cmd.Process
-	slog.Info("ui started", "pid", cmd.Process.Pid, "hidden", hidden)
+	slog.Info("ui started", "runtime", runtimeName, "pid", cmd.Process.Pid, "hidden", hidden)
 	go func() {
 		_ = cmd.Wait()
 		d.uiMu.Lock()
@@ -510,15 +509,5 @@ func (d *daemon) notificationAction(key string, payload map[string]any) {
 }
 
 func (d *daemon) openThreadInBrowser(accountID, threadID string) {
-	id, err := parseUUID(accountID)
-	if err != nil {
-		return
-	}
-	prov, ok := d.registry.Provider(id)
-	if !ok {
-		return
-	}
-	if url, ok := prov.WebLink(threadID, ""); ok {
-		_ = exec.Command("xdg-open", url).Start()
-	}
+	d.openThreadByProviderID(context.Background(), accountID, threadID)
 }
