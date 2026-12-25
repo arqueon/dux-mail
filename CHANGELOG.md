@@ -2,6 +2,24 @@
 
 All notable changes to **Dux Mail** (`dux-mail`, formerly **DankMail** — `dmail` daemon, `dmail mcp` server, Quickshell UI, and the **Dux Mail** `dankmailUnread` Dux Shell companion) are documented in this file.
 
+## [0.10.0] - 2026-12-25
+
+### Added — `dux-qt-runtime`, Rich Composer, External Mail Openers, Link & Image Copy
+- **Embedded `dux-qt-runtime` loader (`core/cmd/dmail/runtime.go`, `dmail qs`):** Loads `libdux-qt-runtime.so.0` directly via `dux-go/qtruntime` (`CGO_ENABLED=0`, `purego`) with automatic fallback to `qs` (overridable via `DMAIL_RUNTIME=qtruntime|qs|auto`). AUR packages now depend on `dux-qt-runtime`.
+- **Rich composer & draft editor (`ComposeModal.qml`, `core/internal/mailmime/markdown.go`, `RichBodyView.qml`):**
+  - Unified `goldmark` Markdown-to-HTML renderer with segmented `Markdown | HTML | Plain text` format selector, assisted format conversion (`mail.convertFormat`) with `Keep original` / `Undo` banner, `Edit | Split | Preview` views, syntax highlighting, `Ctrl+Z`-preserving formatting helpers, and right-click Cut/Copy/Paste/Select all context menu.
+  - Chunked rich body rendering (`BodyFormatter.formatBlocks` / `splitHtmlBlocks` + `RichBodyView.qml`) with incremental `ListModel` diffing so large Markdown/HTML drafts and long emails stay well below Qt Quick's `QQuickTextEdit` 10,000-char `largeTextSizeThreshold` and never drop sections above tables.
+  - Drafts view now shows `Cc`/`Bcc`, formatted body, inline attachment preview, double-click to edit, and preserves reply threading (`In-Reply-To` / `References`) when sending reply drafts.
+- **External mail openers with browser profile matching & Nimbra support (`core/internal/externalopen`, `handlers_external.go`, `SettingsModal.qml`):**
+  - Choose where to open threads externally (web browser with automatic Chromium/Firefox profile matching by account email and per-account override, Nimbra via native `nimbra://message/%3C<rfc822_message_id>%3E` deep links with `.eml` fallback, Thunderbird, Evolution, or system `.eml` handler) via a one-click picker (`O` or top bar) and persistent defaults in Settings.
+  - Fetches raw RFC 822 `.eml` messages on demand from Gmail, Microsoft Graph, and IMAP into a `0600` cache.
+- **Email-body & attachment preview context menus, Select All, and clipboard improvements (`DankContextMenu.qml`, `handlers_attach.go`, `Preview*.qml`):**
+  - Right-click any email body or preview to open/copy links (unwrapping Google redirects), copy selection (stripping `U+200B` soft breaks), select all, or copy all text/table/slides.
+  - Synced `core/internal/previewdoc` and QML preview viewers (`PreviewDocument`, `PreviewTable`, `PreviewSlides`, `PreviewPdf`, `PreviewText`, `PreviewFindBar`, `PreviewOutline`) with `dux-files`.
+  - New `clipboard.copyText` and `clipboard.copyImage` IPC handlers write directly via stdin to `dms cl copy` (normalizing raster images to `image/png` so Chromium/Wayland paste reliably); standalone and embedded document/slide images can be copied via toolbar, right-click, or `Ctrl+C`.
+  - Fixed PDF selection copying into Dux Shell clipboard (`Ctrl+C` shortcut override), added PDF deselection (plain left-click, `Esc`, toolbar button, context menu), and backed *Copy current page* / *Copy all pages* with `attachment.extractPdfText` (`pdftotext`) to avoid Qt 6 QML's unexposed `QPdfSelection` return type.
+- **General UI polish (`TriageWindow.qml`):** Tooltips across action buttons, resizable persisted thread-list divider, triage keyboard shortcuts (`J/K/C/R/F/E/#/S/U/O///Ctrl+W`), clear-search button, Sent direction indicators, keyboard-navigable recipient autocomplete, and inline confirmations before discarding/deleting drafts or accounts.
+
 ## [0.9.1] - 2026-12-17
 
 ### Fixed — Recipient Validation & Quick Forward Focus
