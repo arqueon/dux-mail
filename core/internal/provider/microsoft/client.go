@@ -351,6 +351,25 @@ func (c *Client) GetAttachment(ctx context.Context, messageID, attachmentID, fil
 	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 }
 
+func (c *Client) GetMessageRaw(ctx context.Context, messageID string) ([]byte, error) {
+	rawURL := fmt.Sprintf("%s/me/messages/%s/$value", graphBase, url.PathEscape(messageID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Prefer", `IdType="ImmutableId"`)
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, &graphError{Status: resp.StatusCode, Msg: string(raw)}
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+}
+
 func (c *Client) PatchMessage(ctx context.Context, id string, body map[string]any) error {
 	u := fmt.Sprintf("%s/me/messages/%s", graphBase, url.PathEscape(id))
 	return c.do(ctx, http.MethodPatch, u, body, nil)

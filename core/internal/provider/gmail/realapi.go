@@ -229,6 +229,16 @@ func (r *realAPI) GetMessageFull(ctx context.Context, id string) (*gmailv1.Messa
 	})
 }
 
+func (r *realAPI) GetMessageRaw(ctx context.Context, id string) ([]byte, error) {
+	msg, err := readCall(ctx, r, 60, usageBucketMedium, func() (*gmailv1.Message, error) {
+		return r.svc.Users.Messages.Get(userID, id).Format("raw").Context(ctx).Do()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return decodeBase64URLBytes(msg.Raw)
+}
+
 func (r *realAPI) GetAttachment(ctx context.Context, messageID, attachmentID string) ([]byte, error) {
 	part, err := readCall(ctx, r, 20, usageBucketMedium, func() (*gmailv1.MessagePartBody, error) {
 		return r.svc.Users.Messages.Attachments.Get(userID, messageID, attachmentID).Context(ctx).Do()

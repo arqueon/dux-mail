@@ -25,6 +25,9 @@ var ValidNotifyActions = []string{"archive", "trash", "read", "snooze", "open"}
 // tight interval can never hammer a provider.
 const MinPollSeconds = 10
 
+// Known external app target keys for opening emails outside Dux Mail.
+var ValidExternalApps = []string{"browser", "nimbra", "thunderbird", "evolution"}
+
 type Settings struct {
 	// NotifyActions are the inline buttons on new-mail notifications.
 	NotifyActions []string `json:"notifyActions"`
@@ -47,18 +50,31 @@ type Settings struct {
 	// MinPollSeconds. A per-account Config["pollSeconds"] override still
 	// wins over this global value.
 	PollSeconds int `json:"pollSeconds"`
+
+	// ExternalApp is the default destination when opening a thread outside
+	// Dux Mail ("browser", "nimbra", "thunderbird", "evolution").
+	ExternalApp string `json:"externalApp"`
+	// ExternalAppByAccount overrides ExternalApp for specific account IDs.
+	// An empty value inherits ExternalApp.
+	ExternalAppByAccount map[string]string `json:"externalAppByAccount,omitempty"`
+	// BrowserProfileByAccount pins a browser profile ID ("<browser>::<dir>")
+	// or "system" (xdg-open) for an account. Empty/"auto" matches by email.
+	BrowserProfileByAccount map[string]string `json:"browserProfileByAccount,omitempty"`
 }
 
 func Defaults() Settings {
 	return Settings{
-		NotifyActions:     []string{"archive", "read", "open"},
-		SnoozePreset:      "hour",
-		SnoozeMinutes:     60,
-		MarkReadOnPreview: true,
-		MarkReadOnReply:   true,
-		MarkReadOnTrash:   true,
-		UnarchiveOnStar:   false,
-		PollSeconds:       60,
+		NotifyActions:           []string{"archive", "read", "open"},
+		SnoozePreset:            "hour",
+		SnoozeMinutes:           60,
+		MarkReadOnPreview:       true,
+		MarkReadOnReply:         true,
+		MarkReadOnTrash:         true,
+		UnarchiveOnStar:         false,
+		PollSeconds:             60,
+		ExternalApp:             "browser",
+		ExternalAppByAccount:    map[string]string{},
+		BrowserProfileByAccount: map[string]string{},
 	}
 }
 
@@ -147,7 +163,65 @@ func (s *Settings) Validate() error {
 	if !validPreset {
 		return fmt.Errorf("unknown snooze preset %q (valid: %v)", s.SnoozePreset, ValidSnoozePresets)
 	}
+	if s.ExternalApp == "" {
+		s.ExternalApp = "browser"
+	}
+	if !isValidExternalApp(s.ExternalApp) {
+		return fmt.Errorf("unknown external app %q (valid: %v)", s.ExternalApp, ValidExternalApps)
+	}
+	cleanApps := make(map[string]string, len(s.ExternalAppByAccount))
+	for k, v := range s.ExternalAppByAccount {
+		if k == "" || v == "" || v == "default" {
+			continue
+		}
+		if !isValidExternalApp(v) {
+			return fmt.Errorf("unknown external app %q for account %q (valid: %v)", v, k, ValidExternalApps)
+		}
+		cleanApps[k] = v
+	}
+	s.ExternalAppByAccount = cleanApps
+
+	cleanProfiles := make(map[string]string, len(s.BrowserProfileByAccount))
+	for k, v := range s.BrowserProfileByAccount {
+		if k == "" || v == "" || v == "auto" {
+			continue
+		}
+		cleanProfiles[k] = v
+	}
+	s.BrowserProfileByAccount = cleanProfiles
 	return nil
+}
+
+func isValidExternalApp(v string) bool {
+	for _, a := range ValidExternalApps {
+		if v == a {
+			return true
+		}
+	}
+	return false
+}
+
+// ExternalAppFor resolves the configured external app for an account, falling
+// back to the global ExternalApp setting.
+func (s Settings) ExternalAppFor(accountID string) string {
+	if accountID != "" && s.ExternalAppByAccount != nil {
+		if v := s.ExternalAppByAccount[accountID]; v != "" {
+			return v
+		}
+	}
+	if s.ExternalApp != "" {
+		return s.ExternalApp
+	}
+	return "browser"
+}
+
+// BrowserProfileFor resolves the configured browser profile override for an
+// account ("" means auto-match by email).
+func (s Settings) BrowserProfileFor(accountID string) string {
+	if accountID != "" && s.BrowserProfileByAccount != nil {
+		return s.BrowserProfileByAccount[accountID]
+	}
+	return ""
 }
 
 // Store is the concurrency-safe holder the daemon reads on every
@@ -170,6 +244,24 @@ func (st *Store) Get() Settings {
 	defer st.mu.RUnlock()
 	s := st.cur
 	s.NotifyActions = append([]string(nil), s.NotifyActions...)
+	if s.ExternalAppByAccount != nil {
+		cp := make(map[string]string, len(s.ExternalAppByAccount))
+		for k, v := range s.ExternalAppByAccount {
+			cp[k] = v
+		}
+		s.ExternalAppByAccount = cp
+	} else {
+		s.ExternalAppByAccount = map[string]string{}
+	}
+	if s.BrowserProfileByAccount != nil {
+		cp := make(map[string]string, len(s.BrowserProfileByAccount))
+		for k, v := range s.BrowserProfileByAccount {
+			cp[k] = v
+		}
+		s.BrowserProfileByAccount = cp
+	} else {
+		s.BrowserProfileByAccount = map[string]string{}
+	}
 	return s
 }
 

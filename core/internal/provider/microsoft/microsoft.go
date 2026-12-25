@@ -309,6 +309,16 @@ func (p *Provider) WebLink(threadID, messageID string) (string, bool) {
 	return "https://outlook.live.com/mail/", true
 }
 
+// FetchRawMessage downloads the raw RFC 822 (.eml) bytes of one Outlook/Graph message.
+func (p *Provider) FetchRawMessage(ctx context.Context, messageID string) ([]byte, error) {
+	rawAPI, ok := p.api.(graphRawAPI)
+	if !ok {
+		return nil, errdefs.Wrap(errdefs.KindPermanent, fmt.Errorf("microsoft: raw message download not supported"))
+	}
+	raw, err := rawAPI.GetMessageRaw(ctx, messageID)
+	return raw, classify(err)
+}
+
 // FetchAttachment downloads attachment bytes on demand for opening or saving locally.
 func (p *Provider) FetchAttachment(ctx context.Context, messageID, attachmentID, filename string) ([]byte, error) {
 	attAPI, ok := p.api.(graphAttachmentsAPI)

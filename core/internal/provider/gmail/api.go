@@ -63,6 +63,11 @@ type gmailAttachmentsAPI interface {
 	GetAttachment(ctx context.Context, messageID, attachmentID string) ([]byte, error)
 }
 
+// gmailRawAPI is an optional extension of gmailAPI for fetching raw RFC 822 bytes.
+type gmailRawAPI interface {
+	GetMessageRaw(ctx context.Context, id string) ([]byte, error)
+}
+
 // gmailLabelsAPI is an optional extension of gmailAPI for managing user
 // labels (users.labels.*) and paging the threads that carry one.
 type gmailLabelsAPI interface {

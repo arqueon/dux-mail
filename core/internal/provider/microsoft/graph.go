@@ -88,3 +88,8 @@ type graphAPI interface {
 type graphAttachmentsAPI interface {
 	GetAttachment(ctx context.Context, messageID, attachmentID, filename string) ([]byte, error)
 }
+
+// graphRawAPI is an optional extension of graphAPI for fetching raw RFC 822 MIME bytes.
+type graphRawAPI interface {
+	GetMessageRaw(ctx context.Context, messageID string) ([]byte, error)
+}

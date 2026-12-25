@@ -118,6 +118,10 @@ func DraftsPath() string { return filepath.Join(DataDir(), "drafts.json") }
 // AttachmentsCacheDir holds on-demand downloaded message attachments.
 func AttachmentsCacheDir() string { return filepath.Join(CacheDir(), "attachments") }
 
+// EMLCacheDir holds on-demand downloaded RFC 822 (.eml) messages for opening
+// in external desktop mail clients (Thunderbird, Evolution, Nimbra fallback).
+func EMLCacheDir() string { return filepath.Join(CacheDir(), "eml") }
+
 // PastedDir holds images pasted from the clipboard as attachments.
 func PastedDir() string { return filepath.Join(CacheDir(), "pasted") }
 

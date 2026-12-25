@@ -222,12 +222,29 @@ func (d *daemon) registerIPC(srv *ipc.Server) {
 		draft.Bcc = parseStringSlice(p["bcc"])
 		provAtts, viewAtts := parseAttachments(p["attachments"])
 		draftID, _ := p["draftId"].(string)
+		threadID, _ := intParam(p, "threadId")
+		providerThreadID, _ := p["providerThreadId"].(string)
+		inReplyTo, _ := p["inReplyTo"].(string)
+		if draftID != "" {
+			if existing, ok := d.draftsStore().Get(draftID); ok {
+				if threadID == 0 {
+					threadID = existing.ThreadID
+				}
+				if providerThreadID == "" {
+					providerThreadID = existing.ProviderThreadID
+				}
+				if inReplyTo == "" {
+					inReplyTo = existing.InReplyTo
+				}
+			}
+		}
 		if len(draft.To) == 0 && len(draft.Cc) == 0 && len(draft.Bcc) == 0 {
 			return nil, fmt.Errorf("no recipients")
 		}
 		if err := validateRecipientAddresses(draft.To, draft.Cc, draft.Bcc); err != nil {
 			return nil, err
 		}
+		d.resolveComposeThreading(ctx, &draft, threadID, providerThreadID, inReplyTo)
 		if len(provAtts) > 0 {
 			provAtts, _, err = d.hydrateOutgoingAttachments(ctx, accountID, draftID, provAtts, viewAtts)
 			if err != nil {
@@ -241,10 +258,25 @@ func (d *daemon) registerIPC(srv *ipc.Server) {
 		}); err != nil {
 			return nil, err
 		}
+		if draft.ProviderThreadID != "" && d.settings != nil && d.settings.Get().MarkReadOnReply {
+			_ = d.queue.Enqueue(ctx, dsync.Op{
+				AccountID: accountID, Type: dsync.OpMarkRead,
+				ThreadIDs: []string{draft.ProviderThreadID},
+			})
+		}
 		if draftID != "" {
 			d.removeDraftByID(ctx, draftID)
 		}
 		return "ok", nil
+	})
+
+	srv.Register("mail.convertFormat", func(_ context.Context, p map[string]any) (any, error) {
+		from, _ := p["from"].(string)
+		to, _ := p["to"].(string)
+		content, _ := p["content"].(string)
+		return map[string]any{
+			"content": mailmime.ConvertFormat(from, to, content),
+		}, nil
 	})
 
 	srv.Register("drafts.list", func(ctx context.Context, p map[string]any) (any, error) {
@@ -480,6 +512,15 @@ func (d *daemon) registerIPC(srv *ipc.Server) {
 		return previewdoc.ReadTextPage(targetPath, lineOffset, lineLimit, maxBytes)
 	})
 
+	srv.Register("attachments.previewTextAll", func(ctx context.Context, p map[string]any) (any, error) {
+		targetPath, err := d.resolvePreviewPath(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		maxBytes, _ := intParam(p, "maxBytes")
+		return previewdoc.ReadTextAll(targetPath, maxBytes)
+	})
+
 	srv.Register("attachments.previewRich", func(ctx context.Context, p map[string]any) (any, error) {
 		targetPath, err := d.resolvePreviewPath(ctx, p)
 		if err != nil {
@@ -685,7 +726,9 @@ func (d *daemon) registerIPC(srv *ipc.Server) {
 			}
 			if a.Type == "gmail" {
 				u := "https://mail.google.com/mail/u/0/?authuser=" + url.QueryEscape(a.Email) + "#search/" + url.PathEscape(query)
-				_ = exec.Command("xdg-open", u).Start()
+				if err := d.openWebURLForAccount(ctx, a.ID, a.Email, u, ""); err != nil {
+					return nil, err
+				}
 				return "ok", nil
 			}
 		}
@@ -697,12 +740,15 @@ func (d *daemon) registerIPC(srv *ipc.Server) {
 		if err != nil {
 			return nil, err
 		}
-		detail, err := d.repo.GetThread(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		d.openThreadInBrowser(detail.AccountID, detail.ProviderThreadID)
-		return "ok", nil
+		messageID, _ := p["messageId"].(string)
+		target, _ := p["target"].(string)
+		profile, _ := p["profile"].(string)
+		forceEML, _ := p["forceEml"].(bool)
+		return d.openThreadExternally(ctx, id, messageID, target, profile, forceEML)
+	})
+
+	srv.Register("system.externalTargets", func(ctx context.Context, _ map[string]any) (any, error) {
+		return d.externalTargets(ctx)
 	})
 
 	// contacts.search feeds the compose "To" autocomplete: ranked merge
@@ -762,6 +808,27 @@ func (d *daemon) registerIPC(srv *ipc.Server) {
 			if v, ok := p[key].(bool); ok {
 				*dst = v
 			}
+		}
+		if app, ok := p["externalApp"].(string); ok && app != "" {
+			s.ExternalApp = app
+		}
+		if raw, ok := p["externalAppByAccount"].(map[string]any); ok {
+			next := make(map[string]string, len(raw))
+			for k, v := range raw {
+				if sv, ok := v.(string); ok && sv != "" {
+					next[k] = sv
+				}
+			}
+			s.ExternalAppByAccount = next
+		}
+		if raw, ok := p["browserProfileByAccount"].(map[string]any); ok {
+			next := make(map[string]string, len(raw))
+			for k, v := range raw {
+				if sv, ok := v.(string); ok && sv != "" {
+					next[k] = sv
+				}
+			}
+			s.BrowserProfileByAccount = next
 		}
 		if err := d.settings.Update(s); err != nil {
 			return nil, err

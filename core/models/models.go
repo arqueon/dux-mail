@@ -75,6 +75,7 @@ type MessageView struct {
 	IsSent            bool      `json:"isSent"`
 	ID                int       `json:"id"`
 	ProviderMessageID string    `json:"providerMessageId"`
+	RFC822MessageID   string    `json:"rfc822MessageId,omitempty"`
 	From              string    `json:"from"`
 	To                []string  `json:"to"`
 	Cc                []string  `json:"cc,omitempty"`
@@ -116,10 +117,10 @@ type DaemonStatus struct {
 	Commit    string         `json:"commit,omitempty"`
 	BuildTime string         `json:"buildTime,omitempty"`
 	Accounts  []AccountView  `json:"accounts"`
-	Unread   int            `json:"unread"`
-	Queue    QueueStats     `json:"queue"`
-	DND      bool           `json:"dnd"`
-	APIUsage *APIUsageStats `json:"apiUsage,omitempty"`
+	Unread    int            `json:"unread"`
+	Queue     QueueStats     `json:"queue"`
+	DND       bool           `json:"dnd"`
+	APIUsage  *APIUsageStats `json:"apiUsage,omitempty"`
 }
 
 // LabelView is one user label of one account (the cached catalog).

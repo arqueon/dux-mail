@@ -204,6 +204,7 @@ func (r *Repo) GetThread(ctx context.Context, id int) (*models.ThreadDetail, err
 		mv := models.MessageView{
 			ID:                m.ID,
 			ProviderMessageID: m.ProviderMessageID,
+			RFC822MessageID:   m.Rfc822MessageID,
 			IsSent:            m.IsSent,
 			From:              m.From,
 			To:                m.To,

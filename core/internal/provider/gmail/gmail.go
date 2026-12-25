@@ -265,7 +265,7 @@ func (p *Provider) Compose(ctx context.Context, m provider.ComposeDraft) error {
 	if err != nil {
 		return errdefs.Wrap(errdefs.KindPermanent, err)
 	}
-	if err := p.api.SendMessage(ctx, "", raw); err != nil {
+	if err := p.api.SendMessage(ctx, m.ProviderThreadID, raw); err != nil {
 		return classify(err)
 	}
 	return nil
@@ -521,6 +521,19 @@ func collectAttachments(part *gmailv1.MessagePart, acc []provider.AttachmentMeta
 		acc = collectAttachments(child, acc)
 	}
 	return acc
+}
+
+// FetchRawMessage downloads the raw RFC 822 (.eml) bytes of one Gmail message.
+func (p *Provider) FetchRawMessage(ctx context.Context, messageID string) ([]byte, error) {
+	rawAPI, ok := p.api.(gmailRawAPI)
+	if !ok {
+		return nil, errdefs.Wrap(errdefs.KindPermanent, fmt.Errorf("gmail: raw message download not supported"))
+	}
+	raw, err := rawAPI.GetMessageRaw(ctx, messageID)
+	if err != nil {
+		return nil, classify(err)
+	}
+	return raw, nil
 }
 
 // FetchAttachment downloads attachment bytes on demand for opening or saving locally.

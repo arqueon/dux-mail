@@ -402,6 +402,19 @@ func (p *Provider) Compose(ctx context.Context, m provider.ComposeDraft) error {
 }
 
 // FetchAttachment downloads raw bytes of an attachment from the referenced IMAP message.
+// FetchRawMessage downloads the raw RFC 822 (.eml) bytes of one IMAP message.
+func (p *Provider) FetchRawMessage(ctx context.Context, messageID string) ([]byte, error) {
+	mailbox, uid, err := decodeMessageID(messageID)
+	if err != nil {
+		return nil, errdefs.Wrap(errdefs.KindPermanent, err)
+	}
+	raw, err := p.api.FetchRawByID(ctx, mailbox, uid)
+	if err != nil {
+		return nil, classify(err)
+	}
+	return raw, nil
+}
+
 func (p *Provider) FetchAttachment(ctx context.Context, messageID, attachmentID, filename string) ([]byte, error) {
 	mailbox, uid, err := decodeMessageID(messageID)
 	if err != nil {

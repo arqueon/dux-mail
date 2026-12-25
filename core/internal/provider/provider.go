@@ -172,16 +172,21 @@ type ReplyDraft struct {
 	Attachments []AttachmentFile `json:"attachments,omitempty"`
 }
 
-// ComposeDraft is a new outgoing message: recipients, subject, body, optional HTML/format, and attachments.
+// ComposeDraft is a new outgoing message (or an expanded reply draft edited in
+// the full composer): recipients, subject, body, optional HTML/format,
+// optional threading headers, and attachments.
 type ComposeDraft struct {
-	To          []string         `json:"to"`
-	Cc          []string         `json:"cc,omitempty"`
-	Bcc         []string         `json:"bcc,omitempty"`
-	Subject     string           `json:"subject"`
-	Body        string           `json:"body"`
-	HTMLBody    string           `json:"htmlBody,omitempty"`
-	Format      string           `json:"format,omitempty"`
-	Attachments []AttachmentFile `json:"attachments,omitempty"`
+	ProviderThreadID string           `json:"providerThreadId,omitempty"`
+	InReplyTo        string           `json:"inReplyTo,omitempty"`
+	References       string           `json:"references,omitempty"`
+	To               []string         `json:"to"`
+	Cc               []string         `json:"cc,omitempty"`
+	Bcc              []string         `json:"bcc,omitempty"`
+	Subject          string           `json:"subject"`
+	Body             string           `json:"body"`
+	HTMLBody         string           `json:"htmlBody,omitempty"`
+	Format           string           `json:"format,omitempty"`
+	Attachments      []AttachmentFile `json:"attachments,omitempty"`
 }
 
 // DraftItem represents a draft stored locally or on a remote provider.
@@ -278,6 +283,13 @@ type LabelManager interface {
 // newest first. Tokens are opaque; changes are backfill and never notify.
 type LabelPager interface {
 	LabelPage(ctx context.Context, labelID, pageToken string) (Changes, string, error)
+}
+
+// RawMessageFetcher is an optional interface implemented by providers that
+// can fetch the raw RFC 822 (.eml) bytes of a message on demand (used when
+// opening an email in Thunderbird, Evolution, or Nimbra's .eml fallback).
+type RawMessageFetcher interface {
+	FetchRawMessage(ctx context.Context, messageID string) ([]byte, error)
 }
 
 // Provider is implemented once per account type. Implementations must be
