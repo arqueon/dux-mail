@@ -187,7 +187,33 @@ Singleton {
         try {
             Quickshell.clipboardText = val;
         } catch (e) {}
+        if (connected) {
+            sendRequest("clipboard.copyText", {
+                "text": val
+            }, resp => {
+                if (resp && resp.error)
+                    Quickshell.execDetached(["sh", "-c", "if command -v dms >/dev/null 2>&1; then dms cl copy \"$1\"; elif command -v wl-copy >/dev/null 2>&1; then printf '%s' \"$1\" | wl-copy; fi", "sh", val]);
+            });
+            return;
+        }
         Quickshell.execDetached(["sh", "-c", "if command -v dms >/dev/null 2>&1; then dms cl copy \"$1\"; elif command -v wl-copy >/dev/null 2>&1; then printf '%s' \"$1\" | wl-copy; fi", "sh", val]);
+    }
+
+    function copyImage(path, callback) {
+        const target = String(path || "").trim();
+        if (target === "") {
+            if (callback)
+                callback({ "error": "empty image path" });
+            return;
+        }
+        sendRequest("clipboard.copyImage", {
+            "path": target
+        }, resp => {
+            if (resp && resp.error)
+                log.warn("clipboard.copyImage:", resp.error);
+            if (callback)
+                callback(resp);
+        });
     }
 
     function openExternalUrl(url) {

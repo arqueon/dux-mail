@@ -112,6 +112,17 @@ Item {
         copyCurrentSlide();
     }
 
+    function copyImageAt(imgPath) {
+        if (!imgPath || imgPath === "")
+            return;
+        DankMailService.copyImage(imgPath, resp => {
+            if (resp && resp.error)
+                root.copiedNotice(I18n.tr("Could not copy image: %1", "attachment preview").arg(String(resp.error)));
+            else
+                root.copiedNotice(I18n.tr("Image copied", "attachment preview"));
+        });
+    }
+
     function copySelectionOrAll() {
         const focused = Window.window ? Window.window.activeFocusItem : null;
         if (!allSelected && focused && focused.selectedText !== undefined) {
@@ -122,12 +133,24 @@ Item {
                 return true;
             }
         }
+        if (singleImageSlide && activeSlide?.blocks?.[0]?.src) {
+            copyImageAt(activeSlide.blocks[0].src);
+            return true;
+        }
         copyCurrentSlide();
         return true;
     }
 
-    function openContextMenu(targetItem, mx, my, linkUrl, selectedText, tableTsv) {
+    function openContextMenu(targetItem, mx, my, linkUrl, selectedText, tableTsv, imagePath) {
         const items = [];
+        if (imagePath && imagePath !== "") {
+            items.push({
+                "label": I18n.tr("Copy image", "context menu"),
+                "icon": "image",
+                "action": () => root.copyImageAt(imagePath)
+            });
+            items.push({ "separator": true });
+        }
         if (linkUrl && linkUrl !== "") {
             items.push({
                 "label": I18n.tr("Open link", "context menu"),
@@ -247,6 +270,15 @@ Item {
             fillMode: Image.PreserveAspectFit
             asynchronous: true
             smooth: true
+
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.RightButton
+                onPressed: mouse => {
+                    root.openContextMenu(heroSlideImage, mouse.x, mouse.y, "", "", "", root.activeSlide?.blocks?.[0]?.src ?? "");
+                    mouse.accepted = true;
+                }
+            }
         }
 
         DankFlickable {
@@ -316,6 +348,8 @@ Item {
                             }
 
                             Image {
+                                id: slideBlockImg
+
                                 visible: blk.bType === "image" && (blk.modelData.src ?? "") !== ""
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 width: parent.width
@@ -326,6 +360,15 @@ Item {
                                 fillMode: Image.PreserveAspectFit
                                 asynchronous: true
                                 smooth: true
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.RightButton
+                                    onPressed: mouse => {
+                                        root.openContextMenu(slideBlockImg, mouse.x, mouse.y, "", "", "", blk.modelData.src ?? "");
+                                        mouse.accepted = true;
+                                    }
+                                }
                             }
 
                             PreviewTableBlock {

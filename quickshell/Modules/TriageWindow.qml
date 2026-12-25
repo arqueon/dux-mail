@@ -984,7 +984,10 @@ FloatingWindow {
                 return;
             }
             if (window.attachmentPreviewActive) {
-                window.closeAttachmentPreview();
+                if (attachmentPreviewPane.hasSelection)
+                    attachmentPreviewPane.clearSelection();
+                else
+                    window.closeAttachmentPreview();
                 return;
             }
             // First Escape clears an active search; the second hides.
@@ -2670,6 +2673,10 @@ FloatingWindow {
                                 window.confirmDeleteDraft = false;
                                 DankMailService.currentThread = null;
                                 DankMailService.currentDraft = draftRow.modelData;
+                            }
+                            onDoubleClicked: {
+                                DankMailService.currentDraft = draftRow.modelData;
+                                composeModal.editDraft(draftRow.modelData);
                             }
                         }
 

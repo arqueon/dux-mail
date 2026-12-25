@@ -18,6 +18,7 @@ Item {
     property real fitScale: 1
     property bool outlineOpen: false
     property string searchQuery: ""
+    property bool activeForShortcuts: true
 
     readonly property int status: pdfDoc.status
     readonly property bool ready: pdfDoc.status === PdfDocument.Ready
@@ -28,8 +29,61 @@ Item {
     readonly property bool hasOutline: outlineItems.length > 0
     readonly property int matchCount: view.searchModel ? view.searchModel.count : 0
     readonly property int currentMatch: view.searchModel ? view.searchModel.currentResult : -1
+    readonly property string selectedText: String(view.selectedText || "").trim()
+    readonly property bool hasSelection: selectedText !== ""
 
     signal copiedNotice(string message)
+
+    function textFieldFocused() {
+        const f = Window.window ? Window.window.activeFocusItem : null;
+        if (!f)
+            return false;
+        return f.cursorPosition !== undefined || f.echoMode !== undefined;
+    }
+
+    function findActiveSelectionText() {
+        if (selectedText !== "")
+            return selectedText;
+        let found = "";
+        const visit = (item, depth) => {
+            if (!item || depth > 5 || found !== "")
+                return;
+            if (item.selection && item.selection.text) {
+                const t = String(item.selection.text).trim();
+                if (t !== "") {
+                    found = t;
+                    return;
+                }
+            }
+            const kids = item.children;
+            if (kids) {
+                for (let i = 0; i < kids.length && found === ""; i++)
+                    visit(kids[i], depth + 1);
+            }
+            if (item.contentItem && found === "")
+                visit(item.contentItem, depth + 1);
+        };
+        visit(view, 0);
+        return found;
+    }
+
+    function clearSelection() {
+        const visit = (item, depth) => {
+            if (!item || depth > 5)
+                return;
+            if (item.selection && typeof item.selection.clear === "function")
+                item.selection.clear();
+            const kids = item.children;
+            if (kids) {
+                for (let i = 0; i < kids.length; i++)
+                    visit(kids[i], depth + 1);
+            }
+            if (item.contentItem)
+                visit(item.contentItem, depth + 1);
+        };
+        visit(view, 0);
+        view.selectedText = "";
+    }
 
     function rebuildOutline() {
         const items = [];
@@ -100,8 +154,13 @@ Item {
     }
 
     function copySelection() {
-        if (typeof view.copySelectionToClipboard === "function")
-            view.copySelectionToClipboard();
+        const sel = findActiveSelectionText();
+        if (sel !== "") {
+            DankMailService.copyText(sel);
+            copiedNotice(I18n.tr("Copied selection", "attachment preview"));
+            return true;
+        }
+        return false;
     }
 
     function copyCurrentPageText() {
@@ -138,11 +197,8 @@ Item {
     function copySelectionOrAll() {
         if (pdfDoc.status !== PdfDocument.Ready)
             return false;
-        if (typeof view.copySelectionToClipboard === "function") {
-            view.copySelectionToClipboard();
-            copiedNotice(I18n.tr("Copied selection", "attachment preview"));
+        if (copySelection())
             return true;
-        }
         copyAllText();
         return true;
     }
@@ -150,34 +206,40 @@ Item {
     function openContextMenu(targetItem, mx, my) {
         if (pdfDoc.status !== PdfDocument.Ready)
             return;
-        const items = [
-            {
+        const sel = findActiveSelectionText();
+        const items = [];
+        if (sel !== "") {
+            items.push({
                 "label": I18n.tr("Copy selection", "context menu"),
                 "icon": "content_copy",
                 "shortcut": "Ctrl+C",
-                "action": () => {
-                    root.copySelection();
-                    root.copiedNotice(I18n.tr("Copied selection", "attachment preview"));
-                }
-            },
-            {
-                "label": I18n.tr("Select all", "context menu"),
-                "icon": "select_all",
-                "shortcut": "Ctrl+A",
-                "action": () => root.selectAll()
-            },
-            { "separator": true },
-            {
-                "label": I18n.tr("Copy current page", "context menu"),
-                "icon": "description",
-                "action": () => root.copyCurrentPageText()
-            },
-            {
-                "label": I18n.tr("Copy all pages", "context menu"),
-                "icon": "library_books",
-                "action": () => root.copyAllText()
-            }
-        ];
+                "action": () => root.copySelection()
+            });
+            items.push({
+                "label": I18n.tr("Clear selection", "context menu"),
+                "icon": "deselect",
+                "shortcut": "Esc",
+                "action": () => root.clearSelection()
+            });
+            items.push({ "separator": true });
+        }
+        items.push({
+            "label": I18n.tr("Select all", "context menu"),
+            "icon": "select_all",
+            "shortcut": "Ctrl+A",
+            "action": () => root.selectAll()
+        });
+        items.push({ "separator": true });
+        items.push({
+            "label": I18n.tr("Copy current page", "context menu"),
+            "icon": "description",
+            "action": () => root.copyCurrentPageText()
+        });
+        items.push({
+            "label": I18n.tr("Copy all pages", "context menu"),
+            "icon": "library_books",
+            "action": () => root.copyAllText()
+        });
         ctxMenu.openAt(targetItem, mx, my, items);
     }
 
@@ -188,11 +250,23 @@ Item {
         reloading = true;
         reloading = false;
     }
-    onSourceChanged: restorePage = -1
+    onSourceChanged: {
+        restorePage = -1;
+        clearSelection();
+    }
     onZoomChanged: applyView()
     onAngleChanged: applyView()
     onWidthChanged: applyView()
     onHeightChanged: applyView()
+
+    // Intercept Ctrl+C ahead of QQuickPdfSelection::keyPressEvent so the
+    // selection lands in Dux Shell's clipboard (dms cl copy) instead of Qt's
+    // Wayland QClipboard alone.
+    Shortcut {
+        sequences: [StandardKey.Copy]
+        enabled: root.activeForShortcuts && root.visible && root.ready && root.hasSelection && !root.textFieldFocused()
+        onActivated: root.copySelection()
+    }
 
     DankContextMenu {
         id: ctxMenu
@@ -259,6 +333,19 @@ Item {
             activeFocusOnTab: false
             onDocumentChanged: root.applyView()
             Component.onCompleted: root.applyView()
+        }
+
+        // Plain left-click (without drag) clears active PDF selection — Qt's
+        // PdfMultiPageView only clears selection on touchscreen taps by default.
+        // DragThreshold ensures dragging to select text cancels the tap.
+        TapHandler {
+            acceptedButtons: Qt.LeftButton
+            gesturePolicy: TapHandler.DragThreshold
+            grabPermissions: PointerHandler.ApprovesTakeOverByAnything
+            onTapped: {
+                if (root.hasSelection)
+                    Qt.callLater(() => root.clearSelection());
+            }
         }
 
         MouseArea {

@@ -42,6 +42,8 @@ StyledRect {
     readonly property var tableView: previewContent.tableView
     readonly property var slidesView: previewContent.slidesView
     readonly property bool canCopyText: !fetching && fetchError === "" && previewContent.canCopyText
+    readonly property bool canCopyImage: !fetching && fetchError === "" && effectiveKind === "image" && cachedPath !== "" && errorMessage === ""
+    readonly property bool hasSelection: previewContent.hasSelection
 
     readonly property bool hasOutline: {
         if (effectiveKind === "pdf")
@@ -62,7 +64,7 @@ StyledRect {
     readonly property bool canSearch: effectiveKind === "pdf" || effectiveKind === "text"
     readonly property int activeMatchCount: effectiveKind === "pdf" ? (pageView?.matchCount ?? 0) : (textView?.matchCount ?? 0)
     readonly property int activeMatchIndex: effectiveKind === "pdf" ? (pageView?.currentMatch ?? -1) : (textView?.currentMatch ?? -1)
-    readonly property bool showTools: !fetching && fetchError === "" && cachedPath !== "" && (effectiveKind === "pdf" || hasOutline || canToggleSource || canSearch || canCopyText)
+    readonly property bool showTools: !fetching && fetchError === "" && cachedPath !== "" && (effectiveKind === "pdf" || hasOutline || canToggleSource || canSearch || canCopyText || canCopyImage)
 
     readonly property string errorMessage: {
         if (fetchError !== "")
@@ -148,6 +150,45 @@ StyledRect {
         previewContent.copyAllText();
     }
 
+    function clearSelection() {
+        previewContent.clearSelection();
+    }
+
+    function copyCurrentImage() {
+        if (!canCopyImage)
+            return;
+        DankMailService.copyImage(cachedPath, resp => {
+            if (resp && resp.error)
+                pane.copiedNotice(I18n.tr("Could not copy image: %1", "attachment preview").arg(String(resp.error)));
+            else
+                pane.copiedNotice(I18n.tr("Image copied", "attachment preview"));
+        });
+    }
+
+    function openImageContextMenu(targetItem, mx, my) {
+        if (!canCopyImage)
+            return;
+        imageCtxMenu.openAt(targetItem, mx, my, [
+            {
+                "label": I18n.tr("Copy image", "context menu"),
+                "icon": "image",
+                "shortcut": "Ctrl+C",
+                "action": () => pane.copyCurrentImage()
+            },
+            { "separator": true },
+            {
+                "label": I18n.tr("Open with app", "attachment preview"),
+                "icon": "open_in_new",
+                "action": () => pane.openExternalRequested()
+            },
+            {
+                "label": I18n.tr("Save as…", "attachment preview"),
+                "icon": "download",
+                "action": () => pane.saveRequested()
+            }
+        ]);
+    }
+
     onCachedPathChanged: {
         resetViewerState();
         if (cachedPath === "")
@@ -183,7 +224,14 @@ StyledRect {
         } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_C && canCopyText) {
             copySelectionOrAll();
             event.accepted = true;
+        } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_C && canCopyImage) {
+            copyCurrentImage();
+            event.accepted = true;
         }
+    }
+
+    DankContextMenu {
+        id: imageCtxMenu
     }
 
     ColumnLayout {
@@ -355,6 +403,28 @@ StyledRect {
             }
 
             DankActionButton {
+                id: clearSelBtn
+                visible: pane.hasSelection
+                buttonSize: 26
+                iconSize: 15
+                iconName: "deselect"
+                onClicked: pane.clearSelection()
+                onEntered: pane.showTip(clearSelBtn, I18n.tr("Clear selection", "context menu"))
+                onExited: pane.hideTip(clearSelBtn)
+            }
+
+            DankActionButton {
+                id: copyImgBtn
+                visible: pane.canCopyImage
+                buttonSize: 26
+                iconSize: 15
+                iconName: "content_copy"
+                onClicked: pane.copyCurrentImage()
+                onEntered: pane.showTip(copyImgBtn, I18n.tr("Copy image", "context menu"))
+                onExited: pane.hideTip(copyImgBtn)
+            }
+
+            DankActionButton {
                 id: selectAllBtn
                 visible: pane.canCopyText
                 buttonSize: 26
@@ -485,6 +555,19 @@ StyledRect {
                 smooth: true
             }
 
+            MouseArea {
+                anchors.fill: parent
+                visible: pane.canCopyImage
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                onPressed: mouse => {
+                    pane.forceActiveFocus();
+                    if (mouse.button === Qt.RightButton) {
+                        pane.openImageContextMenu(stage, mouse.x, mouse.y);
+                        mouse.accepted = true;
+                    }
+                }
+            }
+
             PreviewContent {
                 id: previewContent
 
@@ -501,6 +584,7 @@ StyledRect {
                 mediaVolume: pane.mediaVolume
                 mediaMuted: pane.mediaMuted
                 autoPlay: !pane.largeViewOpen
+                activeForShortcuts: pane.visible && !pane.largeViewOpen
                 tooltipHost: pane.tooltipHost
                 onMediaVolumeEdited: v => pane.mediaVolume = v
                 onMediaMutedEdited: m => pane.mediaMuted = m

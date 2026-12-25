@@ -243,8 +243,27 @@ Item {
         return true;
     }
 
-    function openContextMenu(targetItem, mx, my, linkUrl, selectedText, tableTsv) {
+    function copyImageAt(imgPath) {
+        if (!imgPath || imgPath === "")
+            return;
+        DankMailService.copyImage(imgPath, resp => {
+            if (resp && resp.error)
+                root.copiedNotice(I18n.tr("Could not copy image: %1", "attachment preview").arg(String(resp.error)));
+            else
+                root.copiedNotice(I18n.tr("Image copied", "attachment preview"));
+        });
+    }
+
+    function openContextMenu(targetItem, mx, my, linkUrl, selectedText, tableTsv, imagePath) {
         const items = [];
+        if (imagePath && imagePath !== "") {
+            items.push({
+                "label": I18n.tr("Copy image", "context menu"),
+                "icon": "image",
+                "action": () => root.copyImageAt(imagePath)
+            });
+            items.push({ "separator": true });
+        }
         if (linkUrl && linkUrl !== "") {
             items.push({
                 "label": I18n.tr("Open link", "context menu"),
@@ -518,6 +537,8 @@ Item {
         id: imageBlockComp
 
         Image {
+            id: docImg
+
             property var blockData: ({})
             property real maxWidth: 600
 
@@ -529,6 +550,15 @@ Item {
             fillMode: Image.PreserveAspectFit
             asynchronous: true
             smooth: true
+
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.RightButton
+                onPressed: mouse => {
+                    root.openContextMenu(docImg, mouse.x, mouse.y, "", "", "", docImg.imgSrc);
+                    mouse.accepted = true;
+                }
+            }
         }
     }
 

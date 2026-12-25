@@ -29,6 +29,22 @@ FocusScope {
     property real mediaVolume: 0.8
     property bool mediaMuted: false
     property int revision: 0
+    property string toastText: ""
+
+    Timer {
+        id: ovToastTimer
+        interval: 2200
+        repeat: false
+        onTriggered: overlay.toastText = ""
+    }
+
+    function showOverlayToast(msg) {
+        if (!msg || String(msg).trim() === "")
+            return;
+        toastText = String(msg).trim();
+        ovToastTimer.restart();
+        copiedNotice(toastText);
+    }
 
     readonly property string name: attachment?.filename ?? ""
     readonly property string mime: resolvedMime !== "" ? resolvedMime : (attachment?.mimeType ?? "")
@@ -46,6 +62,8 @@ FocusScope {
     readonly property var tableView: previewContent.tableView
     readonly property var slidesView: previewContent.slidesView
     readonly property bool canCopyText: open && previewContent.canCopyText
+    readonly property bool canCopyImage: open && effectiveKind === "image" && cachedPath !== "" && errorMessage === ""
+    readonly property bool hasSelection: open && previewContent.hasSelection
 
     readonly property bool hasOutline: {
         if (effectiveKind === "pdf")
@@ -192,6 +210,41 @@ FocusScope {
             textView.stepMatch(delta);
     }
 
+    function copyCurrentImage() {
+        if (!canCopyImage)
+            return;
+        DankMailService.copyImage(cachedPath, resp => {
+            if (resp && resp.error)
+                overlay.showOverlayToast(I18n.tr("Could not copy image: %1", "attachment preview").arg(String(resp.error)));
+            else
+                overlay.showOverlayToast(I18n.tr("Image copied", "attachment preview"));
+        });
+    }
+
+    function openImageContextMenu(targetItem, mx, my) {
+        if (!canCopyImage)
+            return;
+        ovImageCtxMenu.openAt(targetItem, mx, my, [
+            {
+                "label": I18n.tr("Copy image", "context menu"),
+                "icon": "image",
+                "shortcut": "Ctrl+C",
+                "action": () => overlay.copyCurrentImage()
+            },
+            { "separator": true },
+            {
+                "label": I18n.tr("Open with app", "attachment preview"),
+                "icon": "open_in_new",
+                "action": () => overlay.openExternalRequested()
+            },
+            {
+                "label": I18n.tr("Save as…", "attachment preview"),
+                "icon": "download",
+                "action": () => overlay.saveRequested()
+            }
+        ]);
+    }
+
     onCachedPathChanged: {
         if (open) {
             reset();
@@ -213,6 +266,11 @@ FocusScope {
         }
         if (ctrl && event.key === Qt.Key_C && canCopyText) {
             previewContent.copySelectionOrAll();
+            event.accepted = true;
+            return;
+        }
+        if (ctrl && event.key === Qt.Key_C && canCopyImage) {
+            copyCurrentImage();
             event.accepted = true;
             return;
         }
@@ -241,6 +299,8 @@ FocusScope {
         case Qt.Key_Escape:
             if (findOpen)
                 closeFind();
+            else if (hasSelection)
+                previewContent.clearSelection();
             else
                 dismiss();
             break;
@@ -447,6 +507,28 @@ FocusScope {
             }
 
             DankActionButton {
+                id: ovClearSelBtn
+                visible: overlay.hasSelection
+                buttonSize: 32
+                iconSize: 18
+                iconName: "deselect"
+                onClicked: previewContent.clearSelection()
+                onEntered: overlay.showTip(ovClearSelBtn, I18n.tr("Clear selection", "context menu"))
+                onExited: overlay.hideTip(ovClearSelBtn)
+            }
+
+            DankActionButton {
+                id: ovCopyImgBtn
+                visible: overlay.canCopyImage
+                buttonSize: 32
+                iconSize: 18
+                iconName: "content_copy"
+                onClicked: overlay.copyCurrentImage()
+                onEntered: overlay.showTip(ovCopyImgBtn, I18n.tr("Copy image", "context menu"))
+                onExited: overlay.hideTip(ovCopyImgBtn)
+            }
+
+            DankActionButton {
                 id: ovSelectAllBtn
                 visible: overlay.canCopyText
                 buttonSize: 32
@@ -626,10 +708,11 @@ FocusScope {
                 mediaVolume: overlay.mediaVolume
                 mediaMuted: overlay.mediaMuted
                 autoPlay: overlay.open
+                activeForShortcuts: overlay.open
                 tooltipHost: overlay.tooltipHost
                 onMediaVolumeEdited: v => overlay.mediaVolume = v
                 onMediaMutedEdited: m => overlay.mediaMuted = m
-                onCopiedNotice: msg => overlay.copiedNotice(msg)
+                onCopiedNotice: msg => overlay.showOverlayToast(msg)
             }
 
             MouseArea {
@@ -653,6 +736,16 @@ FocusScope {
                     if (!pressed)
                         return;
                     overlay.panTo(startX + mouse.x - originX, startY + mouse.y - originY);
+                }
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                visible: overlay.canCopyImage
+                acceptedButtons: Qt.RightButton
+                onPressed: mouse => {
+                    overlay.openImageContextMenu(stage, mouse.x, mouse.y);
+                    mouse.accepted = true;
                 }
             }
 
@@ -805,13 +898,46 @@ FocusScope {
         }
 
         Shortcut {
+            sequences: [StandardKey.Copy]
+            enabled: overlay.open && overlay.canCopyImage && !overlay.findOpen
+            onActivated: overlay.copyCurrentImage()
+        }
+
+        Shortcut {
             sequence: "Escape"
             enabled: overlay.open
             onActivated: {
                 if (overlay.findOpen)
                     overlay.closeFind();
+                else if (overlay.hasSelection)
+                    previewContent.clearSelection();
                 else
                     overlay.dismiss();
+            }
+        }
+
+        DankContextMenu {
+            id: ovImageCtxMenu
+        }
+
+        StyledRect {
+            visible: overlay.toastText !== ""
+            anchors.bottom: controls.visible ? controls.top : parent.bottom
+            anchors.bottomMargin: Theme.spacingM
+            anchors.horizontalCenter: parent.horizontalCenter
+            z: 20
+            width: ovToastLabel.implicitWidth + Theme.spacingL * 2
+            height: 32
+            radius: 16
+            color: Theme.inverseSurface
+
+            StyledText {
+                id: ovToastLabel
+                anchors.centerIn: parent
+                text: overlay.toastText
+                color: Theme.inverseOnSurface
+                font.pixelSize: Theme.fontSizeSmall
+                font.weight: Font.Medium
             }
         }
     }

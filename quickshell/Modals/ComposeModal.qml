@@ -615,6 +615,56 @@ FloatingWindow {
         showLinkBar = false;
     }
 
+    function openEditorContextMenu(mx, my) {
+        const hasSel = bodyInput.selectedText !== "";
+        const items = [];
+        if (hasSel) {
+            items.push({
+                "label": I18n.tr("Cut", "context menu"),
+                "icon": "content_cut",
+                "shortcut": "Ctrl+X",
+                "action": () => {
+                    DankMailService.copyText(bodyInput.selectedText);
+                    bodyInput.remove(bodyInput.selectionStart, bodyInput.selectionEnd);
+                }
+            });
+            items.push({
+                "label": I18n.tr("Copy", "context menu"),
+                "icon": "content_copy",
+                "shortcut": "Ctrl+C",
+                "action": () => DankMailService.copyText(bodyInput.selectedText)
+            });
+        }
+        items.push({
+            "label": I18n.tr("Paste", "context menu"),
+            "icon": "content_paste",
+            "shortcut": "Ctrl+V",
+            "action": () => {
+                if (AttachInput.pasteWantsAttach(Quickshell.clipboardText)) {
+                    DankMailService.clipboardAttachments(paths => {
+                        if (paths.length > 0)
+                            modal.addAttachmentFiles(paths);
+                        else
+                            bodyInput.paste();
+                    });
+                } else {
+                    bodyInput.paste();
+                }
+            }
+        });
+        items.push({ "separator": true });
+        items.push({
+            "label": I18n.tr("Select all", "context menu"),
+            "icon": "select_all",
+            "shortcut": "Ctrl+A",
+            "action": () => {
+                bodyInput.forceActiveFocus();
+                bodyInput.selectAll();
+            }
+        });
+        previewContextMenu.openAt(bodyInput, mx, my, items);
+    }
+
     function openPreviewContextMenu(mx, my) {
         const rawLink = bodyPreview.linkAt(mx, my) || "";
         const link = rawLink !== "" ? (BodyFormatter.unwrapUrl ? BodyFormatter.unwrapUrl(rawLink) : rawLink) : "";
@@ -1826,6 +1876,15 @@ FloatingWindow {
                             visible: bodyInput.text === "" && !bodyInput.activeFocus
                             text: modal.formatMode === "html" ? I18n.tr("Write HTML body… Ctrl+Enter sends", "compose") : I18n.tr("Write your message… Ctrl+Enter sends", "compose")
                             color: Theme.surfaceTextAlpha
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.RightButton
+                            onPressed: mouse => {
+                                modal.openEditorContextMenu(mouse.x, mouse.y);
+                                mouse.accepted = true;
+                            }
                         }
                     }
                 }

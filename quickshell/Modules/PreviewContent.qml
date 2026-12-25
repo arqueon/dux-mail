@@ -17,6 +17,7 @@ Item {
     property real mediaVolume: 0.8
     property bool mediaMuted: false
     property bool autoPlay: true
+    property bool activeForShortcuts: true
     property var tooltipHost: null
 
     readonly property var pageView: pdfLoader.item
@@ -27,6 +28,7 @@ Item {
     readonly property var slidesView: slidesLoader.item
     readonly property bool pdfFailed: pdfLoader.status === Loader.Error || pageView?.failed === true
     readonly property bool mediaFailed: mediaLoader.status === Loader.Error || mediaView?.failed === true
+    readonly property bool hasSelection: kind === "pdf" && pageView?.hasSelection === true
     readonly property bool canCopyText: {
         if (path === "")
             return false;
@@ -84,6 +86,11 @@ Item {
         return false;
     }
 
+    function clearSelection() {
+        if (kind === "pdf" && pageView && typeof pageView.clearSelection === "function")
+            pageView.clearSelection();
+    }
+
     function copyAllText() {
         const v = activeTextViewer();
         if (v && typeof v.copyAllText === "function")
@@ -103,6 +110,7 @@ Item {
             item.angle = Qt.binding(() => root.angle);
             item.outlineOpen = Qt.binding(() => root.outlineOpen);
             item.searchQuery = Qt.binding(() => root.findQuery);
+            item.activeForShortcuts = Qt.binding(() => root.activeForShortcuts);
             item.copiedNotice.connect(msg => root.copiedNotice(msg));
         }
     }

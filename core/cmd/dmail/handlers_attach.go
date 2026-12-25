@@ -1,11 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
+	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,10 +28,16 @@ import (
 )
 
 const (
-	pickTimeout     = 30 * time.Minute
-	pastedMaxAge    = 30 * 24 * time.Hour
-	mimeGnomeCopied = "x-special/gnome-copied-files"
-	mimeURIList     = "text/uri-list"
+	pickTimeout       = 30 * time.Minute
+	pastedMaxAge      = 30 * 24 * time.Hour
+	maxCopyImageBytes = 50 << 20
+	mimeGnomeCopied   = "x-special/gnome-copied-files"
+	mimeURIList       = "text/uri-list"
+)
+
+var (
+	clipboardCopyFunc = writeClipboardDefault
+	pngMagic          = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 )
 
 var pasteImageTypes = []string{"image/png", "image/jpeg", "image/webp"}
@@ -69,6 +82,32 @@ func (d *daemon) registerAttachIPC(srv *ipc.Server) {
 			return nil, fmt.Errorf("read clipboard: %w", err)
 		}
 		return attachFromClipboard(data, mime, paths.PastedDir(), time.Now())
+	})
+
+	srv.Register("clipboard.copyText", func(ctx context.Context, p map[string]any) (any, error) {
+		text, _ := p["text"].(string)
+		if text == "" {
+			return nil, fmt.Errorf("empty text")
+		}
+		if err := clipboardCopyFunc(ctx, []byte(text), "text/plain;charset=utf-8"); err != nil {
+			return nil, err
+		}
+		return map[string]any{"bytes": len(text)}, nil
+	})
+
+	srv.Register("clipboard.copyImage", func(ctx context.Context, p map[string]any) (any, error) {
+		targetPath, err := d.resolvePreviewPath(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		data, mimeType, err := loadImageAsClipboardPayload(ctx, targetPath)
+		if err != nil {
+			return nil, err
+		}
+		if err := clipboardCopyFunc(ctx, data, mimeType); err != nil {
+			return nil, err
+		}
+		return map[string]any{"mime": mimeType, "bytes": len(data)}, nil
 	})
 }
 
@@ -204,4 +243,101 @@ func prunePasted(dir string, cutoff time.Time) {
 func fileExists(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
+}
+
+// loadImageAsClipboardPayload reads an image file and normalizes raster images
+// to image/png (Chromium and several Wayland apps refuse image/jpeg-only
+// clipboard offers, matching Dux Shell's screenshot clipboard behavior).
+func loadImageAsClipboardPayload(ctx context.Context, targetPath string) ([]byte, string, error) {
+	st, err := os.Stat(targetPath)
+	if err != nil {
+		return nil, "", err
+	}
+	if st.IsDir() {
+		return nil, "", fmt.Errorf("image path is a directory")
+	}
+	if st.Size() <= 0 {
+		return nil, "", fmt.Errorf("image file is empty")
+	}
+	if st.Size() > maxCopyImageBytes {
+		return nil, "", fmt.Errorf("image is too large to copy (%d MB max)", maxCopyImageBytes>>20)
+	}
+	raw, err := os.ReadFile(targetPath)
+	if err != nil {
+		return nil, "", err
+	}
+	if bytes.HasPrefix(raw, pngMagic) {
+		return raw, "image/png", nil
+	}
+	if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err == nil && buf.Len() > 0 {
+			return buf.Bytes(), "image/png", nil
+		}
+	}
+	if magickPath, err := exec.LookPath("magick"); err == nil && magickPath != "" {
+		mctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(mctx, magickPath, targetPath+"[0]", "png:-")
+		if out, err := cmd.Output(); err == nil && bytes.HasPrefix(out, pngMagic) {
+			return out, "image/png", nil
+		}
+	}
+	mimeType := sniffImageMIME(targetPath, raw)
+	if !strings.HasPrefix(mimeType, "image/") {
+		return nil, "", fmt.Errorf("unsupported image format (%s)", mimeType)
+	}
+	return raw, mimeType, nil
+}
+
+func sniffImageMIME(path string, raw []byte) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".svg":
+		return "image/svg+xml"
+	case ".webp":
+		return "image/webp"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".bmp":
+		return "image/bmp"
+	}
+	return http.DetectContentType(raw)
+}
+
+func writeClipboardDefault(ctx context.Context, data []byte, mimeType string) error {
+	if len(data) == 0 {
+		return fmt.Errorf("empty clipboard payload")
+	}
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	// Do not capture stdout/stderr via pipes: clipboard tools may fork a
+	// background selection holder when no clipboard daemon is active, and
+	// inherited stdout/stderr pipes would stall cmd.Wait().
+	if dmsPath, err := exec.LookPath("dms"); err == nil && dmsPath != "" {
+		cmd := exec.CommandContext(cctx, dmsPath, "cl", "copy", "-t", mimeType)
+		cmd.Stdin = bytes.NewReader(data)
+		if err := cmd.Run(); err == nil {
+			return nil
+		}
+	}
+	if wlCopy, err := exec.LookPath("wl-copy"); err == nil && wlCopy != "" {
+		cmd := exec.CommandContext(cctx, wlCopy, "--type", mimeType)
+		cmd.Stdin = bytes.NewReader(data)
+		if err := cmd.Run(); err == nil {
+			return nil
+		}
+	}
+	if xclip, err := exec.LookPath("xclip"); err == nil && xclip != "" {
+		cmd := exec.CommandContext(cctx, xclip, "-selection", "clipboard", "-t", mimeType)
+		cmd.Stdin = bytes.NewReader(data)
+		if err := cmd.Run(); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("no clipboard tool available (install dms or wl-copy)")
 }
