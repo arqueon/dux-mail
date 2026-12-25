@@ -22,7 +22,10 @@
     "Labels": "Etiquetas"
   },
   "drafts": {
-    "(no recipients)": "(sin destinatarios)"
+    "(no recipients)": "(sin destinatarios)",
+    "Delete": "Eliminar",
+    "Delete draft": "Eliminar borrador",
+    "Delete?": "¿Eliminar?"
   },
   "bulk action": {
     "%1 selected": "%1 seleccionados",
@@ -34,6 +37,17 @@
     "Select all in this view": "Seleccionar todos los de esta vista",
     "Selecting…": "Seleccionando…",
     "All %1 in this view selected": "Los %1 de esta vista seleccionados"
+  },
+  "header": {
+    "Add account": "Añadir cuenta",
+    "Compose": "Redactar",
+    "Disable Do Not Disturb": "Desactivar No molestar",
+    "Enable Do Not Disturb": "Activar No molestar",
+    "Hide window (Ctrl+W)": "Ocultar ventana (Ctrl+W)",
+    "Search full server history": "Buscar en todo el historial del servidor",
+    "Search in webmail": "Buscar en el correo web",
+    "Sync now (Ctrl+R)": "Sincronizar ahora (Ctrl+R)",
+    "Syncing…": "Sincronizando…"
   },
   "header status": {
     "Daemon offline": "Daemon desconectado"
@@ -156,12 +170,14 @@
     "Fixed minutes": "Minutos fijos"
   },
   "settings title": {
-    "Settings": "Configuración"
+    "Settings": "Configuración",
+    "Close": "Cerrar"
   },
   "settings section": {
     "Notification buttons": "Botones de notificación",
     "Chained actions": "Acciones encadenadas",
     "Sync interval": "Intervalo de sincronización",
+    "Open emails externally": "Abrir correos externamente",
     "Accounts": "Cuentas",
     "AI / MCP (Client 2)": "IA / MCP (Cliente 2)",
     "Desktop mail accounts (Gmail uses Client 1 OAuth). If you also connect AI agents (dmail mcp) to Gmail, configure the separate Client 2 afterwards in the AI / MCP tab.": "Cuentas de correo de escritorio (Gmail usa OAuth Cliente 1). Si también conectas agentes de IA (dmail mcp) a Gmail, configura el Cliente 2 aparte después en la pestaña IA / MCP.",
@@ -196,7 +212,26 @@
     "Trashing also marks read": "Enviar a papelera también marca como leído",
     "Starring moves the thread back to the inbox": "Destacar devuelve el hilo a la bandeja",
     "How often each account is polled for new mail. Shorter is snappier; all options stay well within provider rate limits.": "Cada cuánto se consulta cada cuenta en busca de correo nuevo. Más corto es más ágil; todas las opciones quedan holgadas dentro de los límites del proveedor.",
+    "Choose where emails open when you click Open externally. Browser profiles match each account automatically by email, and you can override per account below.": "Elige dónde se abren los correos al pulsar Abrir externamente. Los perfiles del navegador se emparejan automáticamente por correo, y puedes cambiarlo por cuenta abajo.",
     "Labels belong to each account. Labels marked “Always sync” stay in sync with the provider on every sync.": "Las etiquetas pertenecen a cada cuenta. Las marcadas con «Sincronizar siempre» se mantienen sincronizadas con el proveedor en cada sincronización."
+  },
+  "external open": {
+    "Auto-match by email": "Emparejar automáticamente por correo",
+    "Browser": "Navegador",
+    "Default (%1)": "Predeterminado (%1)",
+    "External app settings…": "Ajustes de apps externas…",
+    "Nimbra (.eml)": "Nimbra (.eml)",
+    "Open in %1 (O)": "Abrir en %1 (O)",
+    "Open in %1 (right-click for more)": "Abrir en %1 (clic derecho para más)",
+    "Open in: %1": "Abrir en: %1",
+    "Open in: Default": "Abrir en: Predeterminado",
+    "Open with another app or browser profile": "Abrir con otra app o perfil del navegador",
+    "Profile: %1": "Perfil: %1",
+    "Profile: Auto": "Perfil: Automático",
+    "Profile: Auto (%1)": "Perfil: Auto (%1)",
+    "Profile: System": "Perfil: Sistema",
+    "System browser": "Navegador del sistema",
+    "System default browser": "Navegador predeterminado del sistema"
   },
   "compose": {
     "New message": "Mensaje nuevo",
@@ -228,14 +263,23 @@
     "Markdown": "Markdown",
     "HTML": "HTML",
     "Plain text": "Texto plano",
-    "Switch format: Markdown (HTML), custom HTML, or Plain text": "Cambiar formato: Markdown (HTML), HTML propio o texto plano",
     "Write HTML body… Ctrl+Enter sends": "Escribe el cuerpo HTML… Ctrl+Enter envía",
+    "Edit": "Editar",
+    "Split": "Dividido",
     "Edit text": "Editar texto",
     "Preview": "Vista previa",
     "Link text": "Texto del enlace",
     "https://example.org": "https://ejemplo.org",
     "Insert link": "Insertar enlace",
     "Discard draft": "Descartar borrador",
+    "Discard?": "¿Descartar?",
+    "Cancel": "Cancelar",
+    "Close (saves draft)": "Cerrar (guarda borrador)",
+    "Converted from %1 to %2": "Convertido de %1 a %2",
+    "Keep original": "Conservar original",
+    "Replying in thread": "Respondiendo en el hilo",
+    "Item": "Elemento",
+    "Invalid recipient address: %1": "Dirección de destinatario no válida: %1",
     "Save draft": "Guardar borrador",
     "Saving…": "Guardando…",
     "Draft saved": "Borrador guardado",
@@ -248,6 +292,7 @@
     "To": "Para",
     "To everyone on the thread": "Para todos los del hilo",
     "Reply all": "Responder a todos",
+    "Expand to full composer": "Expandir al redactor completo",
     "Write your reply… Ctrl+Enter sends": "Escribe tu respuesta… Ctrl+Enter envía",
     "Send": "Enviar",
     "Sending…": "Enviando…"
@@ -263,14 +308,18 @@
     "Invalid recipient address: %1": "Dirección de destinatario no válida: %1"
   },
   "preview footer": {
-    "Plain-text preview — open in web for the full message.": "Vista previa en texto plano — abre en web para el mensaje completo."
+    "Plain-text preview — right-click to copy links or text, or press O to open externally.": "Vista previa en texto plano — clic derecho para copiar enlaces o texto, o pulsa O para abrir externamente."
   },
   "preview header": {
     "To": "Para",
     "Cc": "CC",
+    "Bcc": "CCO",
     "Received via BCC — your address is not in To or Cc": "Recibido en CCO — tu dirección no está en Para ni CC",
     "Copied: %1": "Copiado: %1",
-    "Copy all emails": "Copiar todos los correos"
+    "Copy all emails": "Copiar todos los correos",
+    "Copy subject": "Copiar asunto",
+    "Previous message": "Mensaje anterior",
+    "Next message": "Mensaje siguiente"
   },
   "file picker": {
     "Choose destination folder": "Elegir carpeta de destino",
@@ -310,16 +359,50 @@
     "Link": "Enlace"
   },
   "thread action": {
+    "Archive (E)": "Archivar (E)",
+    "Copy message text": "Copiar texto del mensaje",
+    "Forward (F)": "Reenviar (F)",
+    "Labels (L)": "Etiquetas (L)",
+    "Mark read (U)": "Marcar como leído (U)",
+    "Mark unread": "Marcar como no leído",
+    "Mark unread (U)": "Marcar como no leído (U)",
     "Move to Inbox": "Mover a Recibidos",
     "Not spam": "No es spam",
+    "Remove star": "Quitar estrella",
+    "Remove star (S)": "Quitar estrella (S)",
+    "Reply (R)": "Responder (R)",
+    "Report spam": "Marcar como spam",
+    "Star": "Destacar",
+    "Star (S)": "Destacar (S)",
+    "Trash (#)": "Papelera (#)",
     "Unsnooze": "Reactivar"
+  },
+  "context menu": {
+    "Copy": "Copiar",
+    "Copy all pages": "Copiar todas las páginas",
+    "Copy all slides": "Copiar todas las diapositivas",
+    "Copy all text": "Copiar todo el texto",
+    "Copy cell": "Copiar celda",
+    "Copy current page": "Copiar página actual",
+    "Copy link": "Copiar enlace",
+    "Copy row": "Copiar fila",
+    "Copy selection": "Copiar selección",
+    "Copy slide text": "Copiar texto de la diapositiva",
+    "Copy table": "Copiar tabla",
+    "Link copied": "Enlace copiado",
+    "Open link": "Abrir enlace",
+    "Select all": "Seleccionar todo"
   },
   "account status": {
     "Google (Client 1)": "Google (Cliente 1)",
     "Sign in required": "Inicia sesión",
     "Sync paused": "Sincronización en pausa",
     "Connected": "Conectada",
-    "Last completed sync: %1": "Última sincronización completa: %1"
+    "Last completed sync: %1": "Última sincronización completa: %1",
+    "Full resync account": "Resincronización completa",
+    "Re-authenticate account": "Re-autenticar cuenta",
+    "Remove": "Eliminar",
+    "Remove account": "Eliminar cuenta"
   },
   "operation error": {
     "Could not apply the action: %1": "No se pudo aplicar la acción: %1"
@@ -435,27 +518,79 @@
   "attachment preview": {
     "%1 of %2": "%1 de %2",
     "Binary file": "Archivo binario",
+    "Close find": "Cerrar búsqueda",
     "Close preview": "Cerrar vista previa",
+    "Column": "Columna",
+    "Column %1": "Columna %1",
+    "Copied all slides": "Todas las diapositivas copiadas",
+    "Copied all text": "Todo el texto copiado",
+    "Copied cell": "Celda copiada",
+    "Copied page %1": "Página %1 copiada",
+    "Copied row": "Fila copiada",
+    "Copied selection": "Selección copiada",
+    "Copied slide text": "Texto de diapositiva copiado",
+    "Copied table (TSV)": "Tabla copiada (TSV)",
+    "Copied text (first 2 MB)": "Texto copiado (primeros 2 MB)",
+    "Copied visible text": "Texto visible copiado",
+    "Copy all text": "Copiar todo el texto",
     "Could not preview this file": "No se pudo previsualizar este archivo",
     "Find in preview": "Buscar en la vista previa",
+    "First page": "Primera página",
+    "First slide": "Primera diapositiva",
+    "Images outside the document folder skipped: %1": "Imágenes fuera de la carpeta del documento omitidas: %1",
+    "Last page": "Última página",
+    "Last slide": "Última diapositiva",
     "Lines %1–%2 of %3": "Líneas %1–%2 de %3",
+    "Lines %1–%2 of %3+": "Líneas %1–%2 de %3+",
     "Loading preview…": "Cargando vista previa…",
     "Media preview requires Qt Multimedia support": "La vista previa multimedia requiere soporte de Qt Multimedia",
+    "Mute": "Silenciar",
     "Next attachment": "Adjunto siguiente",
+    "Next lines": "Líneas siguientes",
+    "Next match": "Coincidencia siguiente",
+    "Next page": "Página siguiente",
+    "Next rows": "Filas siguientes",
+    "Next section": "Sección siguiente",
+    "Next slide": "Diapositiva siguiente",
     "No built-in preview for this file type": "No hay vista previa integrada para este tipo de archivo",
     "No matches": "Sin coincidencias",
+    "No selectable text in this PDF": "No hay texto seleccionable en este PDF",
+    "No selectable text on this page": "No hay texto seleccionable en esta página",
+    "Only the beginning of this document is shown": "Solo se muestra el inicio de este documento",
     "Open in large view": "Abrir en vista ampliada",
     "Open with app": "Abrir con aplicación",
     "PDF preview requires Qt PDF support": "La vista previa de PDF requiere soporte de Qt PDF",
     "Page %1": "Página %1",
     "Part %1 of %2": "Parte %1 de %2",
+    "Pause": "Pausar",
+    "Play": "Reproducir",
+    "Preview stops at the block limit": "La vista previa se detiene en el límite de bloques",
     "Previous attachment": "Adjunto anterior",
+    "Previous lines": "Líneas anteriores",
+    "Previous match": "Coincidencia anterior",
+    "Previous page": "Página anterior",
+    "Previous rows": "Filas anteriores",
+    "Previous section": "Sección anterior",
+    "Previous slide": "Diapositiva anterior",
+    "Remote images blocked: %1": "Imágenes remotas bloqueadas: %1",
+    "Reset zoom and rotation": "Restablecer zoom y rotación",
+    "Rotate left": "Girar a la izquierda",
+    "Rotate right": "Girar a la derecha",
     "Rows %1–%2 of %3 · %4 columns": "Filas %1–%2 de %3 · %4 columnas",
     "Save as…": "Guardar como…",
+    "Scripts and embedded content omitted: %1": "Scripts y contenido incrustado omitidos: %1",
+    "Select all": "Seleccionar todo",
+    "Sheet %1": "Hoja %1",
     "Show rendered view": "Ver renderizado",
     "Show source": "Ver código fuente",
+    "Slide": "Diapositiva",
+    "Slide %1": "Diapositiva %1",
     "Slide %1 of %2": "Diapositiva %1 de %2",
     "Speaker notes": "Notas del orador",
-    "Toggle outline": "Mostrar u ocultar índice"
+    "Toggle outline": "Mostrar u ocultar índice",
+    "Toggle speaker notes": "Mostrar u ocultar notas del orador",
+    "Unmute": "Activar sonido",
+    "Zoom in": "Acercar",
+    "Zoom out": "Alejar"
   }
 }

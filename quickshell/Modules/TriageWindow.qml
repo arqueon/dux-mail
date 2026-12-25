@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Io
 import qs.Common
 import qs.Modals
 import qs.Services
@@ -54,9 +55,50 @@ FloatingWindow {
     property bool previewAttachmentFetching: false
     property string previewAttachmentError: ""
     property int previewAttachmentReqId: 0
+    property real threadListWidth: 400
     property real attachmentPaneWidth: 420
+    property bool confirmDeleteDraft: false
 
-    readonly property bool attachmentPreviewActive: previewAttachment !== null && DankMailService.currentThread !== null && DankMailService.filterLabel !== "DRAFTS"
+    readonly property bool attachmentPreviewActive: previewAttachment !== null && ((DankMailService.filterLabel === "DRAFTS" && DankMailService.currentDraft !== null) || (DankMailService.filterLabel !== "DRAFTS" && DankMailService.currentThread !== null))
+    readonly property string uiPrefsPath: {
+        const xdg = Quickshell.env("XDG_CONFIG_HOME");
+        const base = (xdg && xdg !== "") ? xdg : (Paths.strip(Paths.home) + "/.config");
+        return base + "/duxmail/ui-settings.json";
+    }
+
+    FileView {
+        id: uiPrefsFile
+        path: window.uiPrefsPath
+        blockLoading: false
+        watchChanges: false
+        printErrors: false
+        onLoaded: {
+            try {
+                const obj = JSON.parse(uiPrefsFile.text() || "{}");
+                if (typeof obj.threadListWidth === "number" && obj.threadListWidth >= 260 && obj.threadListWidth <= 800)
+                    window.threadListWidth = obj.threadListWidth;
+                if (typeof obj.attachmentPaneWidth === "number" && obj.attachmentPaneWidth >= 280 && obj.attachmentPaneWidth <= 900)
+                    window.attachmentPaneWidth = obj.attachmentPaneWidth;
+            } catch (e) {}
+        }
+    }
+
+    Timer {
+        id: uiPrefsSaveTimer
+        interval: 400
+        repeat: false
+        onTriggered: {
+            try {
+                uiPrefsFile.setText(JSON.stringify({
+                    "threadListWidth": Math.round(window.threadListWidth),
+                    "attachmentPaneWidth": Math.round(window.attachmentPaneWidth)
+                }, null, 2) + "\n");
+            } catch (e) {}
+        }
+    }
+
+    onThreadListWidthChanged: uiPrefsSaveTimer.restart()
+    onAttachmentPaneWidthChanged: uiPrefsSaveTimer.restart()
 
     Timer {
         id: copiedNoticeTimer
@@ -65,12 +107,203 @@ FloatingWindow {
         onTriggered: window.copiedNotice = ""
     }
 
+    function showToast(message) {
+        if (!message || String(message).trim() === "")
+            return;
+        window.copiedNotice = String(message).trim();
+        copiedNoticeTimer.restart();
+    }
+
     function copyWithFeedback(value) {
         if (!value || String(value).trim() === "")
             return;
         DankMailService.copyText(value);
-        window.copiedNotice = I18n.tr("Copied: %1", "preview header").arg(String(value).trim());
-        copiedNoticeTimer.restart();
+        showToast(I18n.tr("Copied: %1", "preview header").arg(String(value).trim()));
+    }
+
+    function textInputHasFocus() {
+        const f = window.activeFocusItem;
+        if (!f)
+            return false;
+        return f.cursorPosition !== undefined || f.selectByMouse !== undefined || f.echoMode !== undefined;
+    }
+
+    readonly property bool canUseTriageShortcuts: window.visible
+        && !labelPicker.visible
+        && !attachmentPreviewOverlay.open
+        && !settingsModal.visible
+        && !composeModal.visible
+        && !accountModal.visible
+        && !saveAttachmentPicker.visible
+        && !replyFilePicker.visible
+        && !windowContextMenu.visible
+        && !textInputHasFocus()
+
+    function stepThreadSelection(delta) {
+        if (DankMailService.filterLabel === "DRAFTS") {
+            const list = DankMailService.drafts || [];
+            if (list.length === 0)
+                return;
+            let idx = -1;
+            if (DankMailService.currentDraft) {
+                for (let i = 0; i < list.length; i++) {
+                    if (list[i].id === DankMailService.currentDraft.id) {
+                        idx = i;
+                        break;
+                    }
+                }
+            }
+            const next = idx < 0 ? (delta > 0 ? 0 : list.length - 1) : Math.max(0, Math.min(list.length - 1, idx + delta));
+            DankMailService.currentThread = null;
+            DankMailService.currentDraft = list[next];
+            window.confirmDeleteDraft = false;
+            draftList.positionViewAtIndex(next, ListView.Contain);
+            return;
+        }
+        const visibleIds = window.selectableThreadIds;
+        if (!visibleIds || visibleIds.length === 0)
+            return;
+        const curIdx = visibleIds.indexOf(window.selectedThreadId);
+        const nextIdx = curIdx < 0 ? (delta > 0 ? 0 : visibleIds.length - 1) : Math.max(0, Math.min(visibleIds.length - 1, curIdx + delta));
+        const nextId = visibleIds[nextIdx];
+        const found = DankMailService.threads.find(t => t.id === nextId);
+        if (found) {
+            window.selectThread(found);
+            const listIdx = DankMailService.threads.indexOf(found);
+            if (listIdx >= 0)
+                threadList.positionViewAtIndex(listIdx, ListView.Contain);
+        }
+    }
+
+    function stepSelectedMessage(delta) {
+        const msgs = window.visibleThreadMessages();
+        if (msgs.length <= 1)
+            return;
+        const cur = window.selectedMessageIndex >= 0 && window.selectedMessageIndex < msgs.length
+            ? window.selectedMessageIndex
+            : (msgs.length - 1);
+        window.selectedMessageIndex = Math.max(0, Math.min(msgs.length - 1, cur + delta));
+    }
+
+    function openRichTextContextMenu(targetEdit, mx, my, rawFullText) {
+        if (!targetEdit)
+            return;
+        const rawLink = typeof targetEdit.linkAt === "function" ? (targetEdit.linkAt(mx, my) || "") : "";
+        const link = rawLink !== "" ? (BodyFormatter.unwrapUrl ? BodyFormatter.unwrapUrl(rawLink) : rawLink) : "";
+        const sel = BodyFormatter.stripSoftBreaks(targetEdit.selectedText);
+        const items = [];
+        if (link !== "" && BodyFormatter.safeUrl(link)) {
+            items.push({
+                "label": I18n.tr("Open link", "context menu"),
+                "icon": "open_in_new",
+                "action": () => window.openBodyLink(link)
+            });
+            items.push({
+                "label": I18n.tr("Copy link", "context menu"),
+                "icon": "link",
+                "sublabel": link,
+                "action": () => {
+                    DankMailService.copyText(link);
+                    window.showToast(I18n.tr("Link copied", "context menu"));
+                }
+            });
+            items.push({ "separator": true });
+        }
+        if (sel !== "") {
+            items.push({
+                "label": I18n.tr("Copy", "context menu"),
+                "icon": "content_copy",
+                "shortcut": "Ctrl+C",
+                "action": () => {
+                    DankMailService.copyText(sel);
+                    window.showToast(I18n.tr("Copied selection", "attachment preview"));
+                }
+            });
+        }
+        items.push({
+            "label": I18n.tr("Select all", "context menu"),
+            "icon": "select_all",
+            "shortcut": "Ctrl+A",
+            "action": () => {
+                targetEdit.forceActiveFocus();
+                targetEdit.selectAll();
+            }
+        });
+        items.push({
+            "label": I18n.tr("Copy all text", "context menu"),
+            "icon": "content_copy",
+            "action": () => {
+                const txt = BodyFormatter.stripSoftBreaks(rawFullText !== undefined && rawFullText !== null && String(rawFullText) !== "" ? rawFullText : targetEdit.getText(0, targetEdit.length));
+                if (txt !== "") {
+                    DankMailService.copyText(txt);
+                    window.showToast(I18n.tr("Copied all text", "attachment preview"));
+                }
+            }
+        });
+        windowContextMenu.openAt(targetEdit, mx, my, items);
+    }
+
+    function openExternalMenuForThread(anchorItem, threadObj, messageObj, alignRight) {
+        if (!threadObj)
+            return;
+        const tid = threadObj.id;
+        const accountId = threadObj.accountId || "";
+        const msgId = messageObj ? (messageObj.providerMessageId || "") : "";
+        const defaultApp = DankMailService.effectiveExternalApp(accountId);
+        const browserSub = DankMailService.externalOpenSummary(accountId);
+        const apps = (DankMailService.externalTargets && DankMailService.externalTargets.apps) ? DankMailService.externalTargets.apps : [];
+        const profiles = (DankMailService.externalTargets && DankMailService.externalTargets.profiles) ? DankMailService.externalTargets.profiles : [];
+        const items = [];
+
+        items.push({
+            "label": I18n.tr("Browser", "external open"),
+            "sublabel": defaultApp === "browser" ? browserSub : "",
+            "icon": "public",
+            "checked": defaultApp === "browser",
+            "action": () => DankMailService.openWeb(tid, { "target": "browser", "messageId": msgId })
+        });
+
+        if (profiles.length > 1) {
+            for (let i = 0; i < profiles.length; i++) {
+                const p = profiles[i];
+                items.push({
+                    "label": `${p.browserName} · ${p.profileName}`,
+                    "sublabel": p.email || p.profileDir,
+                    "icon": "account_circle",
+                    "action": () => DankMailService.openWeb(tid, { "target": "browser", "profile": p.id, "messageId": msgId })
+                });
+            }
+        }
+
+        const desktopApps = apps.filter(a => a.kind === "app");
+        if (desktopApps.length > 0) {
+            items.push({ "separator": true });
+            for (let i = 0; i < desktopApps.length; i++) {
+                const app = desktopApps[i];
+                items.push({
+                    "label": app.name,
+                    "icon": "mail",
+                    "checked": defaultApp === app.id,
+                    "action": () => DankMailService.openWeb(tid, { "target": app.id, "messageId": msgId })
+                });
+                if (app.id === "nimbra") {
+                    items.push({
+                        "label": I18n.tr("Nimbra (.eml)", "external open"),
+                        "icon": "draft",
+                        "action": () => DankMailService.openWeb(tid, { "target": "nimbra", "messageId": msgId, "forceEml": true })
+                    });
+                }
+            }
+        }
+
+        items.push({ "separator": true });
+        items.push({
+            "label": I18n.tr("External app settings…", "external open"),
+            "icon": "settings",
+            "action": () => settingsModal.show()
+        });
+
+        windowContextMenu.openBelow(anchorItem, items, alignRight !== false);
     }
 
     function openBodyLink(rawLink) {
@@ -461,6 +694,10 @@ FloatingWindow {
     }
 
     function previewAttachments() {
+        if (DankMailService.filterLabel === "DRAFTS") {
+            const d = DankMailService.currentDraft;
+            return d && d.attachments ? d.attachments : [];
+        }
         const m = previewMessage();
         if (m && m.attachments && m.attachments.length > 0)
             return m.attachments;
@@ -482,10 +719,25 @@ FloatingWindow {
     function attachmentKey(att) {
         if (!att)
             return "";
-        return (att.attachmentId || "") + "|" + (att.filename || "") + "|" + (att.size || 0);
+        return (att.attachmentId || "") + "|" + (att.filename || "") + "|" + (att.size || 0) + "|" + (att.path || "");
     }
 
     function openAttachmentExternal(att, doneCb) {
+        if (DankMailService.filterLabel === "DRAFTS") {
+            const d = DankMailService.currentDraft;
+            if (!d || !att) {
+                if (doneCb)
+                    doneCb();
+                return;
+            }
+            DankMailService.openDraftAttachment(d, att, resp => {
+                if (doneCb)
+                    doneCb();
+                if (resp && resp.error)
+                    window.operationError = I18n.tr("Could not open attachment %1: %2", "attachments").arg(att.filename || "").arg(String(resp.error));
+            });
+            return;
+        }
         const t = DankMailService.currentThread;
         if (!t || !att) {
             if (doneCb)
@@ -507,7 +759,40 @@ FloatingWindow {
         });
     }
 
+    function openDraftAttachmentPreview(draft, att, idx) {
+        if (!draft || !att)
+            return;
+        const kind = PreviewView.kindFor(att.mimeType || "", att.filename || "");
+        if (kind === "") {
+            openAttachmentExternal(att);
+            return;
+        }
+        const reqId = ++previewAttachmentReqId;
+        previewAttachment = att;
+        previewAttachmentIndex = idx;
+        previewAttachmentPath = "";
+        previewAttachmentMime = att.mimeType || "";
+        previewAttachmentError = "";
+        previewAttachmentFetching = true;
+
+        DankMailService.fetchDraftAttachment(draft, att, resp => {
+            if (reqId !== window.previewAttachmentReqId)
+                return;
+            window.previewAttachmentFetching = false;
+            if (!resp || resp.error || !resp.result || !resp.result.path) {
+                window.previewAttachmentError = (resp && resp.error) ? String(resp.error) : I18n.tr("Could not preview this file", "attachment preview");
+                return;
+            }
+            window.previewAttachmentMime = resp.result.mimeType || att.mimeType || "";
+            window.previewAttachmentPath = resp.result.path;
+        });
+    }
+
     function openAttachmentPreview(att, idx) {
+        if (DankMailService.filterLabel === "DRAFTS") {
+            openDraftAttachmentPreview(DankMailService.currentDraft, att, idx);
+            return;
+        }
         const t = DankMailService.currentThread;
         if (!t || !att)
             return;
@@ -721,30 +1006,151 @@ FloatingWindow {
         }
     }
 
-    // Plain-letter shortcuts never fire while a text field has focus (text
-    // fields claim the override for printable keys).
+    // Plain-letter shortcuts never fire while a text field or overlay has focus.
     Shortcut {
         sequence: "L"
-        enabled: window.visible && DankMailService.labelsAvailable && !labelPicker.visible && !attachmentPreviewOverlay.open
+        enabled: window.canUseTriageShortcuts && DankMailService.labelsAvailable
         onActivated: window.openLabelPicker()
     }
 
     Shortcut {
         sequence: "I"
-        enabled: window.visible && !labelPicker.visible && !attachmentPreviewOverlay.open
+        enabled: window.canUseTriageShortcuts
         onActivated: window.moveSelectionToInbox()
     }
 
-    // Text fields claim Ctrl+A for their own "select all text", so this only
-    // fires when the list has the keyboard.
+    Shortcut {
+        sequence: "J"
+        enabled: window.canUseTriageShortcuts
+        onActivated: window.stepThreadSelection(1)
+    }
+
+    Shortcut {
+        sequence: "K"
+        enabled: window.canUseTriageShortcuts
+        onActivated: window.stepThreadSelection(-1)
+    }
+
+    Shortcut {
+        sequence: "C"
+        enabled: window.canUseTriageShortcuts
+        onActivated: composeModal.show()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+N"
+        enabled: window.visible && !attachmentPreviewOverlay.open
+        onActivated: composeModal.show()
+    }
+
+    Shortcut {
+        sequence: "/"
+        enabled: window.canUseTriageShortcuts
+        onActivated: searchField.forceActiveFocus()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+F"
+        enabled: window.visible && !attachmentPreviewOverlay.open
+        onActivated: {
+            if (window.attachmentPreviewActive && attachmentPreviewPane.canSearch)
+                attachmentPreviewPane.openFind();
+            else
+                searchField.forceActiveFocus();
+        }
+    }
+
+    Shortcut {
+        sequence: "R"
+        enabled: window.canUseTriageShortcuts && DankMailService.currentThread !== null && DankMailService.filterLabel !== "DRAFTS"
+        onActivated: {
+            forwardArea.reset();
+            replyArea.visible = true;
+            replyInput.forceActiveFocus();
+        }
+    }
+
+    Shortcut {
+        sequence: "F"
+        enabled: window.canUseTriageShortcuts && DankMailService.currentThread !== null && DankMailService.filterLabel !== "DRAFTS"
+        onActivated: {
+            replyArea.reset();
+            forwardArea.visible = true;
+            forwardToInput.forceActiveFocus();
+        }
+    }
+
+    Shortcut {
+        sequence: "E"
+        enabled: window.canUseTriageShortcuts && DankMailService.filterLabel !== "DRAFTS"
+        onActivated: {
+            const ids = window.checkedIds.length > 0 ? window.checkedIds.slice() : window.selectedIds();
+            if (ids.length > 0) {
+                window.queueUndoableAction("archive", ids);
+                window.checkedIds = [];
+            }
+        }
+    }
+
+    Shortcut {
+        sequence: "#"
+        enabled: window.canUseTriageShortcuts && DankMailService.filterLabel !== "DRAFTS"
+        onActivated: {
+            const ids = window.checkedIds.length > 0 ? window.checkedIds.slice() : window.selectedIds();
+            if (ids.length > 0) {
+                window.queueUndoableAction("trash", ids);
+                window.checkedIds = [];
+            }
+        }
+    }
+
+    Shortcut {
+        sequence: "S"
+        enabled: window.canUseTriageShortcuts && DankMailService.currentThread !== null && DankMailService.filterLabel !== "DRAFTS"
+        onActivated: {
+            const t = DankMailService.currentThread;
+            if (t)
+                t.starred ? DankMailService.unstar([t.id]) : DankMailService.star([t.id]);
+        }
+    }
+
+    Shortcut {
+        sequence: "U"
+        enabled: window.canUseTriageShortcuts && DankMailService.currentThread !== null && DankMailService.filterLabel !== "DRAFTS"
+        onActivated: {
+            const t = DankMailService.currentThread;
+            if (t)
+                t.unread ? DankMailService.markRead([t.id]) : DankMailService.markUnread([t.id]);
+        }
+    }
+
+    Shortcut {
+        sequence: "O"
+        enabled: window.canUseTriageShortcuts && DankMailService.currentThread !== null && DankMailService.filterLabel !== "DRAFTS"
+        onActivated: {
+            const t = DankMailService.currentThread;
+            const msg = window.previewMessage();
+            if (t)
+                DankMailService.openWeb(t.id, { "messageId": msg ? msg.providerMessageId : "" });
+        }
+    }
+
+    Shortcut {
+        sequence: "Ctrl+W"
+        enabled: window.visible && !attachmentPreviewOverlay.open
+        onActivated: window.hideRequested()
+    }
+
+    // Text fields and overlays own Ctrl+A when focused.
     Shortcut {
         sequence: "Ctrl+A"
-        enabled: window.visible && !labelPicker.visible && DankMailService.filterLabel !== "DRAFTS"
+        enabled: window.canUseTriageShortcuts && DankMailService.filterLabel !== "DRAFTS"
         onActivated: window.toggleSelectAll()
     }
 
     Shortcut {
         sequence: "Ctrl+R"
+        enabled: window.visible
         onActivated: DankMailService.syncNow()
     }
 
@@ -866,9 +1272,10 @@ FloatingWindow {
                 DankTextField {
                     id: searchField
                     objectName: "threadSearchField"
-                    Layout.preferredWidth: 220
+                    Layout.preferredWidth: 230
                     Layout.preferredHeight: 36
                     iconName: "search"
+                    clearable: true
                     placeholderText: I18n.tr("Search mail…", "search")
                     Component.onCompleted: {
                         if (DankMailService.searchQuery !== "") {
@@ -894,16 +1301,22 @@ FloatingWindow {
                 // Deep history: server-side Gmail search, results ingested
                 // into the cache (old mail becomes triageable locally).
                 DankActionButton {
+                    id: remoteSearchHeaderBtn
                     visible: searchField.text.trim() !== ""
                     enabled: !DankMailService.remoteSearching
                     iconName: DankMailService.remoteSearching ? "hourglass_top" : "manage_search"
                     iconColor: DankMailService.remoteSearching ? Theme.surfaceTextAlpha : Theme.surfaceText
+                    onEntered: windowTooltip.show(remoteSearchHeaderBtn, I18n.tr("Search full server history", "header"), "bottom")
+                    onExited: windowTooltip.hide(remoteSearchHeaderBtn)
                     onClicked: DankMailService.searchRemoteHistory(searchField.text.trim())
                 }
 
                 DankActionButton {
+                    id: webSearchHeaderBtn
                     visible: searchField.text.trim() !== ""
                     iconName: "travel_explore"
+                    onEntered: windowTooltip.show(webSearchHeaderBtn, I18n.tr("Search in webmail", "header"), "bottom")
+                    onExited: windowTooltip.hide(webSearchHeaderBtn)
                     onClicked: DankMailService.openWebSearch(searchField.text.trim())
                 }
 
@@ -914,18 +1327,30 @@ FloatingWindow {
                     font.pixelSize: Theme.fontSizeSmall
                 }
 
-                DankActionButton {
+                DankButton {
+                    id: composeHeaderBtn
+                    buttonHeight: 32
+                    horizontalPadding: Theme.spacingM
                     iconName: "edit_square"
+                    text: I18n.tr("Compose", "header")
+                    backgroundColor: Theme.primary
+                    textColor: Theme.primaryText
                     onClicked: composeModal.show()
                 }
 
                 DankActionButton {
+                    id: addAcctHeaderBtn
                     iconName: "person_add"
+                    onEntered: windowTooltip.show(addAcctHeaderBtn, I18n.tr("Add account", "header"), "bottom")
+                    onExited: windowTooltip.hide(addAcctHeaderBtn)
                     onClicked: accountModal.show()
                 }
 
                 DankActionButton {
+                    id: settingsHeaderBtn
                     iconName: "settings"
+                    onEntered: windowTooltip.show(settingsHeaderBtn, I18n.tr("Settings", "settings title"), "bottom")
+                    onExited: windowTooltip.hide(settingsHeaderBtn)
                     onClicked: settingsModal.show()
                 }
 
@@ -938,18 +1363,29 @@ FloatingWindow {
                 }
 
                 DankActionButton {
+                    id: dndHeaderBtn
                     iconName: DankMailService.dndEnabled ? "notifications_off" : "notifications"
                     iconColor: DankMailService.dndEnabled ? Theme.warning : Theme.surfaceText
+                    onEntered: windowTooltip.show(dndHeaderBtn, DankMailService.dndEnabled ? I18n.tr("Disable Do Not Disturb", "header") : I18n.tr("Enable Do Not Disturb", "header"), "bottom")
+                    onExited: windowTooltip.hide(dndHeaderBtn)
                     onClicked: DankMailService.setDnd(!DankMailService.dndEnabled)
                 }
 
                 DankActionButton {
-                    iconName: "sync"
+                    id: syncHeaderBtn
+                    enabled: !DankMailService.syncing
+                    iconName: DankMailService.syncing ? "hourglass_top" : "sync"
+                    iconColor: DankMailService.syncing ? Theme.primary : Theme.surfaceText
+                    onEntered: windowTooltip.show(syncHeaderBtn, DankMailService.syncing ? I18n.tr("Syncing…", "header") : I18n.tr("Sync now (Ctrl+R)", "header"), "bottom")
+                    onExited: windowTooltip.hide(syncHeaderBtn)
                     onClicked: DankMailService.syncNow()
                 }
 
                 DankActionButton {
+                    id: closeHeaderBtn
                     iconName: "close"
+                    onEntered: windowTooltip.show(closeHeaderBtn, I18n.tr("Hide window (Ctrl+W)", "header"), "bottom")
+                    onExited: windowTooltip.hide(closeHeaderBtn)
                     onClicked: window.hideRequested()
                 }
             }
@@ -1447,9 +1883,9 @@ FloatingWindow {
                 color: Theme.outlineLight
             }
 
-            // Thread list.
+            // Thread list (resizable width persisted in ui-settings.json).
             Item {
-                Layout.preferredWidth: 400
+                Layout.preferredWidth: Math.max(260, Math.min(window.threadListWidth, Math.max(320, window.width * 0.55)))
                 Layout.fillHeight: true
 
                 ListModel {
@@ -1934,10 +2370,13 @@ FloatingWindow {
                                 spacing: 0
 
                                 DankActionButton {
+                                    id: rowArchBtn
                                     readonly property bool isSpamRow: (row.modelData.labels || []).indexOf("SPAM") !== -1
                                     buttonSize: 30
                                     iconName: (isSpamRow || !row.modelData.inInbox) ? "move_to_inbox" : "archive"
                                     iconColor: (isSpamRow || !row.modelData.inInbox) ? Theme.primary : Theme.surfaceText
+                                    onEntered: windowTooltip.show(rowArchBtn, isSpamRow ? I18n.tr("Not spam", "thread action") : (!row.modelData.inInbox ? I18n.tr("Move to Inbox", "thread action") : I18n.tr("Archive", "notify action")), "bottom")
+                                    onExited: windowTooltip.hide(rowArchBtn)
                                     onClicked: {
                                         if (isSpamRow) {
                                             window.queueUndoableAction("unspam", [row.modelData.id]);
@@ -1950,45 +2389,79 @@ FloatingWindow {
                                 }
 
                                 DankActionButton {
+                                    id: rowTrashBtn
                                     buttonSize: 30
                                     iconName: "delete"
                                     iconColor: Theme.error
+                                    onEntered: windowTooltip.show(rowTrashBtn, I18n.tr("Trash", "notify action"), "bottom")
+                                    onExited: windowTooltip.hide(rowTrashBtn)
                                     onClicked: {
                                         window.queueUndoableAction("trash", [row.modelData.id]);
                                     }
                                 }
 
                                 DankActionButton {
+                                    id: rowReadBtn
                                     buttonSize: 30
                                     iconName: row.modelData.unread ? "drafts" : "mark_email_unread"
+                                    onEntered: windowTooltip.show(rowReadBtn, row.modelData.unread ? I18n.tr("Mark read", "notify action") : I18n.tr("Mark unread", "thread action"), "bottom")
+                                    onExited: windowTooltip.hide(rowReadBtn)
                                     onClicked: row.modelData.unread ? DankMailService.markRead([row.modelData.id]) : DankMailService.markUnread([row.modelData.id])
                                 }
 
                                 DankActionButton {
+                                    id: rowStarBtn
                                     buttonSize: 30
                                     iconName: "star"
                                     iconColor: row.modelData.starred ? Theme.warning : Theme.surfaceText
+                                    onEntered: windowTooltip.show(rowStarBtn, row.modelData.starred ? I18n.tr("Remove star", "thread action") : I18n.tr("Star", "thread action"), "bottom")
+                                    onExited: windowTooltip.hide(rowStarBtn)
                                     onClicked: row.modelData.starred ? DankMailService.unstar([row.modelData.id]) : DankMailService.star([row.modelData.id])
                                 }
 
                                 DankActionButton {
+                                    id: rowUnsnoozeBtn
                                     visible: !!row.modelData.snoozedUntil
                                     buttonSize: 30
                                     iconName: "notifications_active"
                                     iconColor: Theme.primary
+                                    onEntered: windowTooltip.show(rowUnsnoozeBtn, I18n.tr("Unsnooze", "thread action"), "bottom")
+                                    onExited: windowTooltip.hide(rowUnsnoozeBtn)
                                     onClicked: DankMailService.unsnooze([row.modelData.id])
                                 }
 
                                 DankActionButton {
+                                    id: rowSnoozeBtn
                                     buttonSize: 30
                                     iconName: "snooze"
+                                    onEntered: windowTooltip.show(rowSnoozeBtn, I18n.tr("Snooze", "notify action"), "bottom")
+                                    onExited: windowTooltip.hide(rowSnoozeBtn)
                                     onClicked: rowActions.snoozing = true
                                 }
 
-                                DankActionButton {
-                                    buttonSize: 30
-                                    iconName: "open_in_new"
-                                    onClicked: DankMailService.openWeb(row.modelData.id)
+                                Item {
+                                    id: rowOpenExtWrap
+                                    width: 30
+                                    height: 30
+
+                                    DankActionButton {
+                                        id: rowOpenExtBtn
+                                        anchors.fill: parent
+                                        buttonSize: 30
+                                        iconName: "open_in_new"
+                                        onEntered: windowTooltip.show(rowOpenExtBtn, I18n.tr("Open in %1 (right-click for more)", "external open").arg(DankMailService.externalOpenSummary(row.modelData.accountId)), "bottom")
+                                        onExited: windowTooltip.hide(rowOpenExtBtn)
+                                        onClicked: DankMailService.openWeb(row.modelData.id)
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        acceptedButtons: Qt.RightButton
+                                        onPressed: mouse => {
+                                            window.openExternalMenuForThread(rowOpenExtWrap, row.modelData, null, true);
+                                            mouse.accepted = true;
+                                        }
+                                    }
                                 }
                             }
 
@@ -2193,6 +2666,8 @@ FloatingWindow {
                             stateColor: Theme.primary
                             cornerRadius: 0
                             onClicked: {
+                                window.closeAttachmentPreview();
+                                window.confirmDeleteDraft = false;
                                 DankMailService.currentThread = null;
                                 DankMailService.currentDraft = draftRow.modelData;
                             }
@@ -2200,10 +2675,14 @@ FloatingWindow {
 
                         HoverHandler {
                             id: draftRowHover
+                            onHoveredChanged: if (!hovered)
+                                draftRowActionBox.confirmDel = false
                         }
 
                         Rectangle {
-                            visible: draftRowHover.hovered
+                            id: draftRowActionBox
+                            property bool confirmDel: false
+                            visible: draftRowHover.hovered || confirmDel
                             anchors.right: parent.right
                             anchors.rightMargin: Theme.spacingS
                             anchors.verticalCenter: parent.verticalCenter
@@ -2221,11 +2700,15 @@ FloatingWindow {
                             RowLayout {
                                 id: draftRowActionLayout
                                 anchors.centerIn: parent
-                                spacing: 0
+                                spacing: 2
 
                                 DankActionButton {
+                                    id: draftEditRowBtn
+                                    visible: !draftRowActionBox.confirmDel
                                     buttonSize: 30
                                     iconName: "edit"
+                                    onEntered: windowTooltip.show(draftEditRowBtn, I18n.tr("Edit draft", "compose"), "bottom")
+                                    onExited: windowTooltip.hide(draftEditRowBtn)
                                     onClicked: {
                                         DankMailService.currentDraft = draftRow.modelData;
                                         composeModal.editDraft(draftRow.modelData);
@@ -2233,10 +2716,48 @@ FloatingWindow {
                                 }
 
                                 DankActionButton {
+                                    id: draftDelRowBtn
+                                    visible: !draftRowActionBox.confirmDel
                                     buttonSize: 30
                                     iconName: "delete"
                                     iconColor: Theme.error
-                                    onClicked: DankMailService.deleteDraft(draftRow.modelData.id, null)
+                                    onEntered: windowTooltip.show(draftDelRowBtn, I18n.tr("Delete draft", "drafts"), "bottom")
+                                    onExited: windowTooltip.hide(draftDelRowBtn)
+                                    onClicked: draftRowActionBox.confirmDel = true
+                                }
+
+                                StyledRect {
+                                    visible: draftRowActionBox.confirmDel
+                                    implicitWidth: draftDelConfirmLbl.implicitWidth + Theme.spacingM * 2
+                                    implicitHeight: 26
+                                    radius: 13
+                                    color: Theme.error
+
+                                    StyledText {
+                                        id: draftDelConfirmLbl
+                                        anchors.centerIn: parent
+                                        text: I18n.tr("Delete", "drafts")
+                                        font.pixelSize: Theme.fontSizeSmall - 1
+                                        font.weight: Font.DemiBold
+                                        color: Theme.surface
+                                    }
+
+                                    StateLayer {
+                                        stateColor: Theme.surface
+                                        cornerRadius: 13
+                                        onClicked: {
+                                            draftRowActionBox.confirmDel = false;
+                                            DankMailService.deleteDraft(draftRow.modelData.id, null);
+                                        }
+                                    }
+                                }
+
+                                DankActionButton {
+                                    visible: draftRowActionBox.confirmDel
+                                    buttonSize: 26
+                                    iconSize: 15
+                                    iconName: "close"
+                                    onClicked: draftRowActionBox.confirmDel = false
                                 }
                             }
                         }
@@ -2304,10 +2825,40 @@ FloatingWindow {
                 }
             }
 
-            Rectangle {
-                Layout.preferredWidth: 1
+            // Resizable divider between thread list and reading pane.
+            Item {
+                Layout.preferredWidth: 6
                 Layout.fillHeight: true
-                color: Theme.outlineLight
+
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: threadSplitDrag.containsMouse || threadSplitDrag.pressed ? 2 : 1
+                    color: threadSplitDrag.containsMouse || threadSplitDrag.pressed ? Theme.primary : Theme.outlineLight
+                }
+
+                MouseArea {
+                    id: threadSplitDrag
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.SplitHCursor
+                    property real startGlobalX: 0
+                    property real startWidth: 400
+                    onPressed: mouse => {
+                        const pt = mapToItem(window.contentItem, mouse.x, mouse.y);
+                        startGlobalX = pt.x;
+                        startWidth = window.threadListWidth;
+                    }
+                    onPositionChanged: mouse => {
+                        if (!pressed)
+                            return;
+                        const pt = mapToItem(window.contentItem, mouse.x, mouse.y);
+                        const dx = pt.x - startGlobalX;
+                        const maxW = Math.max(340, window.width * 0.55);
+                        window.threadListWidth = Math.max(260, Math.min(maxW, startWidth + dx));
+                    }
+                }
             }
 
             // Preview pane.
@@ -2347,10 +2898,13 @@ FloatingWindow {
                         }
 
                         DankActionButton {
+                            id: copySubjectBtn
                             visible: !!DankMailService.currentThread && !!DankMailService.currentThread.subject
                             buttonSize: 28
                             iconSize: 16
                             iconName: "content_copy"
+                            onEntered: windowTooltip.show(copySubjectBtn, I18n.tr("Copy subject", "preview header"), "bottom")
+                            onExited: windowTooltip.hide(copySubjectBtn)
                             onClicked: {
                                 if (DankMailService.currentThread && DankMailService.currentThread.subject)
                                     window.copyWithFeedback(DankMailService.currentThread.subject);
@@ -2394,75 +2948,101 @@ FloatingWindow {
                     }
 
                     // Thread message selector when the conversation has multiple messages.
-                    Flickable {
+                    RowLayout {
                         Layout.fillWidth: true
-                        // The chips scroll horizontally, so contentWidth (and
-                        // with it the flickable's implicit width) runs as wide
-                        // as the unwrapped chip row. Without an explicit zero
-                        // here, that width leaked into the column layout's own
-                        // implicit size, every fillWidth sibling inherited it,
-                        // and the body editor rendered past the pane edge
-                        // (clipping lines mid-word). With preferredWidth 0 the
-                        // selector still scrolls its chips inside the pane.
                         Layout.preferredWidth: 0
                         Layout.preferredHeight: 28
                         visible: window.visibleThreadMessages().length > 1
-                        contentWidth: msgStepRowContainer.implicitWidth
-                        contentHeight: 28
-                        boundsBehavior: Flickable.StopAtBounds
-                        clip: true
+                        spacing: Theme.spacingXS
 
-                        Row {
-                            id: msgStepRowContainer
-                            height: 28
-                            spacing: Theme.spacingXS
+                        DankActionButton {
+                            id: prevMsgBtn
+                            buttonSize: 26
+                            iconSize: 16
+                            iconName: "chevron_left"
+                            readonly property int curIdx: {
+                                const len = window.visibleThreadMessages().length;
+                                return window.selectedMessageIndex >= 0 && window.selectedMessageIndex < len ? window.selectedMessageIndex : Math.max(0, len - 1);
+                            }
+                            enabled: curIdx > 0
+                            onEntered: windowTooltip.show(prevMsgBtn, I18n.tr("Previous message", "preview header"), "bottom")
+                            onExited: windowTooltip.hide(prevMsgBtn)
+                            onClicked: window.stepSelectedMessage(-1)
+                        }
 
-                            Repeater {
-                                model: window.visibleThreadMessages()
+                        Flickable {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 0
+                            Layout.preferredHeight: 28
+                            contentWidth: msgStepRowContainer.implicitWidth
+                            contentHeight: 28
+                            boundsBehavior: Flickable.StopAtBounds
+                            clip: true
 
-                                delegate: StyledRect {
-                                    id: msgStepChip
-                                    required property var modelData
-                                    required property int index
-                                    readonly property int totalCount: window.visibleThreadMessages().length
-                                    readonly property bool active: (window.selectedMessageIndex === -1 && index === totalCount - 1) || window.selectedMessageIndex === index
+                            Row {
+                                id: msgStepRowContainer
+                                height: 28
+                                spacing: Theme.spacingXS
 
-                                    implicitWidth: Math.ceil(msgStepRow.implicitWidth) + Theme.spacingM * 2
-                                    width: implicitWidth
-                                    height: 26
-                                    radius: 13
-                                    // dcal-style active chip: primary tint.
-                                    color: active ? Theme.primaryHover : Theme.surfaceContainerHigh
+                                Repeater {
+                                    model: window.visibleThreadMessages()
 
-                                    Row {
-                                        id: msgStepRow
-                                        anchors.centerIn: parent
-                                        spacing: 4
+                                    delegate: StyledRect {
+                                        id: msgStepChip
+                                        required property var modelData
+                                        required property int index
+                                        readonly property int totalCount: window.visibleThreadMessages().length
+                                        readonly property bool active: (window.selectedMessageIndex === -1 && index === totalCount - 1) || window.selectedMessageIndex === index
 
-                                        StyledText {
-                                            text: (msgStepChip.index + 1) + ". " + DankMailService.displayName(msgStepChip.modelData.from)
-                                            wrapMode: Text.NoWrap
-                                            elide: Text.ElideNone
-                                            font.pixelSize: Theme.fontSizeSmall
-                                            font.weight: msgStepChip.active ? Font.DemiBold : Font.Normal
-                                            color: msgStepChip.active ? Theme.primary : Theme.surfaceTextMedium
+                                        implicitWidth: Math.ceil(msgStepRow.implicitWidth) + Theme.spacingM * 2
+                                        width: implicitWidth
+                                        height: 26
+                                        radius: 13
+                                        color: active ? Theme.primaryHover : Theme.surfaceContainerHigh
+
+                                        Row {
+                                            id: msgStepRow
+                                            anchors.centerIn: parent
+                                            spacing: 4
+
+                                            StyledText {
+                                                text: (msgStepChip.index + 1) + ". " + DankMailService.displayName(msgStepChip.modelData.from)
+                                                wrapMode: Text.NoWrap
+                                                elide: Text.ElideNone
+                                                font.pixelSize: Theme.fontSizeSmall
+                                                font.weight: msgStepChip.active ? Font.DemiBold : Font.Normal
+                                                color: msgStepChip.active ? Theme.primary : Theme.surfaceTextMedium
+                                            }
+
+                                            StyledText {
+                                                text: "· " + window.timeLabel(msgStepChip.modelData.date)
+                                                wrapMode: Text.NoWrap
+                                                elide: Text.ElideNone
+                                                font.pixelSize: Theme.fontSizeSmall
+                                                color: msgStepChip.active ? Theme.primary : Theme.surfaceTextAlpha
+                                            }
                                         }
 
-                                        StyledText {
-                                            text: "· " + window.timeLabel(msgStepChip.modelData.date)
-                                            wrapMode: Text.NoWrap
-                                            elide: Text.ElideNone
-                                            font.pixelSize: Theme.fontSizeSmall
-                                            color: msgStepChip.active ? Theme.primary : Theme.surfaceTextAlpha
+                                        StateLayer {
+                                            stateColor: Theme.primary
+                                            onClicked: window.selectedMessageIndex = msgStepChip.index
                                         }
-                                    }
-
-                                    StateLayer {
-                                        stateColor: Theme.primary
-                                        onClicked: window.selectedMessageIndex = msgStepChip.index
                                     }
                                 }
                             }
+                        }
+
+                        DankActionButton {
+                            id: nextMsgBtn
+                            buttonSize: 26
+                            iconSize: 16
+                            iconName: "chevron_right"
+                            readonly property int totalCount: window.visibleThreadMessages().length
+                            readonly property int curIdx: window.selectedMessageIndex >= 0 && window.selectedMessageIndex < totalCount ? window.selectedMessageIndex : Math.max(0, totalCount - 1)
+                            enabled: curIdx < totalCount - 1
+                            onEntered: windowTooltip.show(nextMsgBtn, I18n.tr("Next message", "preview header"), "bottom")
+                            onExited: windowTooltip.hide(nextMsgBtn)
+                            onClicked: window.stepSelectedMessage(1)
                         }
                     }
 
@@ -2493,6 +3073,23 @@ FloatingWindow {
                             wrapMode: Text.NoWrap
                             elide: Text.ElideRight
                             maximumLineCount: 1
+                        }
+
+                        StyledRect {
+                            visible: fromLine.lastMsg !== null && fromLine.lastMsg.isSent === true
+                            implicitWidth: sentPillLbl.implicitWidth + Theme.spacingS * 2
+                            implicitHeight: 20
+                            radius: 10
+                            color: Theme.secondaryContainer
+
+                            StyledText {
+                                id: sentPillLbl
+                                anchors.centerIn: parent
+                                text: I18n.tr("Sent", "filter")
+                                font.pixelSize: Theme.fontSizeSmall - 2
+                                font.weight: Font.Medium
+                                color: Theme.onSecondaryContainer
+                            }
                         }
 
                         StyledRect {
@@ -2916,8 +3513,11 @@ FloatingWindow {
                         }
 
                         DankActionButton {
+                            id: actArchiveBtn
                             visible: !DankMailService.currentThread || !!DankMailService.currentThread.inInbox
                             iconName: "archive"
+                            onEntered: windowTooltip.show(actArchiveBtn, I18n.tr("Archive (E)", "thread action"), "bottom")
+                            onExited: windowTooltip.hide(actArchiveBtn)
                             onClicked: {
                                 const ids = window.selectedIds();
                                 if (ids.length) {
@@ -2927,8 +3527,11 @@ FloatingWindow {
                         }
 
                         DankActionButton {
+                            id: actTrashBtn
                             iconName: "delete"
                             iconColor: Theme.error
+                            onEntered: windowTooltip.show(actTrashBtn, I18n.tr("Trash (#)", "thread action"), "bottom")
+                            onExited: windowTooltip.hide(actTrashBtn)
                             onClicked: {
                                 const ids = window.selectedIds();
                                 if (ids.length) {
@@ -2938,9 +3541,12 @@ FloatingWindow {
                         }
 
                         DankActionButton {
+                            id: actSpamBtn
                             iconName: "report"
                             iconColor: Theme.warning
                             visible: DankMailService.currentThread && (!DankMailService.currentThread.labels || DankMailService.currentThread.labels.indexOf("SPAM") === -1)
+                            onEntered: windowTooltip.show(actSpamBtn, I18n.tr("Report spam", "thread action"), "bottom")
+                            onExited: windowTooltip.hide(actSpamBtn)
                             onClicked: {
                                 const ids = window.selectedIds();
                                 if (ids.length) {
@@ -2950,7 +3556,10 @@ FloatingWindow {
                         }
 
                         DankActionButton {
+                            id: actReadBtn
                             iconName: DankMailService.currentThread && DankMailService.currentThread.unread ? "drafts" : "mark_email_unread"
+                            onEntered: windowTooltip.show(actReadBtn, DankMailService.currentThread && DankMailService.currentThread.unread ? I18n.tr("Mark read (U)", "thread action") : I18n.tr("Mark unread (U)", "thread action"), "bottom")
+                            onExited: windowTooltip.hide(actReadBtn)
                             onClicked: {
                                 const t = DankMailService.currentThread;
                                 if (!t)
@@ -2960,8 +3569,11 @@ FloatingWindow {
                         }
 
                         DankActionButton {
+                            id: actStarBtn
                             iconName: "star"
                             iconColor: DankMailService.currentThread && DankMailService.currentThread.starred ? Theme.warning : Theme.surfaceText
+                            onEntered: windowTooltip.show(actStarBtn, DankMailService.currentThread && DankMailService.currentThread.starred ? I18n.tr("Remove star (S)", "thread action") : I18n.tr("Star (S)", "thread action"), "bottom")
+                            onExited: windowTooltip.hide(actStarBtn)
                             onClicked: {
                                 const t = DankMailService.currentThread;
                                 if (!t)
@@ -2971,19 +3583,28 @@ FloatingWindow {
                         }
 
                         DankActionButton {
+                            id: actLabelBtn
                             visible: window.threadSupportsLabels(DankMailService.currentThread)
                             iconName: "label"
+                            onEntered: windowTooltip.show(actLabelBtn, I18n.tr("Labels (L)", "thread action"), "bottom")
+                            onExited: windowTooltip.hide(actLabelBtn)
                             onClicked: window.openLabelPicker()
                         }
 
                         DankActionButton {
+                            id: actSnoozeBtn
                             iconName: "snooze"
+                            onEntered: windowTooltip.show(actSnoozeBtn, I18n.tr("Snooze", "notify action"), "bottom")
+                            onExited: windowTooltip.hide(actSnoozeBtn)
                             onClicked: snoozeMenu.visible = !snoozeMenu.visible
                         }
 
                         DankActionButton {
+                            id: actReplyBtn
                             iconName: "reply"
                             iconColor: replyArea.visible ? Theme.primary : Theme.surfaceText
+                            onEntered: windowTooltip.show(actReplyBtn, I18n.tr("Reply (R)", "thread action"), "bottom")
+                            onExited: windowTooltip.hide(actReplyBtn)
                             onClicked: {
                                 forwardArea.reset();
                                 replyArea.visible = !replyArea.visible;
@@ -2993,8 +3614,11 @@ FloatingWindow {
                         }
 
                         DankActionButton {
+                            id: actForwardBtn
                             iconName: "forward"
                             iconColor: forwardArea.visible ? Theme.primary : Theme.surfaceText
+                            onEntered: windowTooltip.show(actForwardBtn, I18n.tr("Forward (F)", "thread action"), "bottom")
+                            onExited: windowTooltip.hide(actForwardBtn)
                             onClicked: {
                                 replyArea.reset();
                                 forwardArea.visible = !forwardArea.visible;
@@ -3004,11 +3628,65 @@ FloatingWindow {
                         }
 
                         DankActionButton {
-                            iconName: "open_in_new"
+                            id: actCopyBodyBtn
+                            iconName: "content_copy"
+                            onEntered: windowTooltip.show(actCopyBodyBtn, I18n.tr("Copy message text", "thread action"), "bottom")
+                            onExited: windowTooltip.hide(actCopyBodyBtn)
                             onClicked: {
-                                const t = DankMailService.currentThread;
-                                if (t)
-                                    DankMailService.openWeb(t.id);
+                                const msg = window.previewMessage();
+                                if (msg && msg.bodyText) {
+                                    DankMailService.copyText(msg.bodyText);
+                                    window.showToast(I18n.tr("Copied all text", "attachment preview"));
+                                }
+                            }
+                        }
+
+                        Row {
+                            id: openExternalGroup
+                            spacing: 0
+
+                            Item {
+                                id: actOpenExtWrap
+                                width: 32
+                                height: 32
+
+                                DankActionButton {
+                                    id: actOpenExtBtn
+                                    anchors.fill: parent
+                                    iconName: "open_in_new"
+                                    onEntered: {
+                                        const t = DankMailService.currentThread;
+                                        const summary = t ? DankMailService.externalOpenSummary(t.accountId) : I18n.tr("Browser", "external open");
+                                        windowTooltip.show(actOpenExtBtn, I18n.tr("Open in %1 (O)", "external open").arg(summary), "bottom");
+                                    }
+                                    onExited: windowTooltip.hide(actOpenExtBtn)
+                                    onClicked: {
+                                        const t = DankMailService.currentThread;
+                                        const msg = window.previewMessage();
+                                        if (t)
+                                            DankMailService.openWeb(t.id, { "messageId": msg ? msg.providerMessageId : "" });
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.RightButton
+                                    onPressed: mouse => {
+                                        window.openExternalMenuForThread(openExternalGroup, DankMailService.currentThread, window.previewMessage(), true);
+                                        mouse.accepted = true;
+                                    }
+                                }
+                            }
+
+                            DankActionButton {
+                                id: actOpenExtMenuBtn
+                                buttonSize: 24
+                                iconSize: 16
+                                iconName: "arrow_drop_down"
+                                anchors.verticalCenter: parent.verticalCenter
+                                onEntered: windowTooltip.show(actOpenExtMenuBtn, I18n.tr("Open with another app or browser profile", "external open"), "bottom")
+                                onExited: windowTooltip.hide(actOpenExtMenuBtn)
+                                onClicked: window.openExternalMenuForThread(openExternalGroup, DankMailService.currentThread, window.previewMessage(), true)
                             }
                         }
                     }
@@ -3209,10 +3887,12 @@ FloatingWindow {
                             width: Math.min(bodyFlick.width - Theme.spacingL * 2, 760)
                             readOnly: true
                             selectByMouse: true
+                            persistentSelection: true
                             wrapMode: TextEdit.Wrap
                             textFormat: TextEdit.RichText
                             color: Theme.surfaceText
                             selectionColor: Theme.primarySelected
+                            selectedTextColor: Theme.surfaceText
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontSizeMedium
                             text: {
@@ -3220,6 +3900,20 @@ FloatingWindow {
                                 return message ? window.formatBody(message.bodyText || "") : "";
                             }
                             onLinkActivated: link => window.openBodyLink(link)
+
+                            Keys.onPressed: event => {
+                                if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_A) {
+                                    bodyText.selectAll();
+                                    event.accepted = true;
+                                } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_C) {
+                                    const sel = BodyFormatter.stripSoftBreaks(bodyText.selectedText);
+                                    if (sel !== "") {
+                                        DankMailService.copyText(sel);
+                                        window.showToast(I18n.tr("Copied selection", "attachment preview"));
+                                        event.accepted = true;
+                                    }
+                                }
+                            }
 
                             HoverHandler {
                                 id: bodyHoverHandler
@@ -3233,6 +3927,16 @@ FloatingWindow {
                                     const target = bodyText.linkAt(eventPoint.position.x, eventPoint.position.y) || bodyText.hoveredLink;
                                     if (target && target !== "")
                                         window.openBodyLink(target);
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                acceptedButtons: Qt.RightButton
+                                onPressed: mouse => {
+                                    const msg = window.previewMessage();
+                                    window.openRichTextContextMenu(bodyText, mouse.x, mouse.y, msg ? (msg.bodyText || "") : "");
+                                    mouse.accepted = true;
                                 }
                             }
                         }
@@ -3254,6 +3958,7 @@ FloatingWindow {
                         property var attachments: []
                         property string draftId: ""
                         property string error: ""
+                        property string statusNotice: ""
 
                         // Autosave: the first edit pins the thread and the
                         // message being answered (the selection can move on
@@ -3319,28 +4024,47 @@ FloatingWindow {
                             attachments = [];
                             draftId = "";
                             error = "";
+                            statusNotice = "";
                             replyInput.text = "";
                             resetting = false;
+                        }
+
+                        function replaceReplyRange(start, end, replacement, selectStartOffset, selectEndOffset) {
+                            if (end > start)
+                                replyInput.remove(start, end);
+                            replyInput.insert(start, replacement);
+                            if (selectStartOffset !== undefined && selectEndOffset !== undefined)
+                                replyInput.select(start + selectStartOffset, start + selectEndOffset);
+                            else
+                                replyInput.cursorPosition = start + replacement.length;
+                            replyInput.forceActiveFocus();
                         }
 
                         function wrapSelection(prefix, suffix, placeholder) {
                             const start = replyInput.selectionStart;
                             const end = replyInput.selectionEnd;
-                            const full = replyInput.text;
-                            const selected = start !== end ? full.substring(start, end) : placeholder;
+                            const hasSel = start !== end;
+                            const selected = hasSel ? replyInput.text.substring(start, end) : placeholder;
                             const replacement = prefix + selected + suffix;
-                            replyInput.text = full.substring(0, start) + replacement + full.substring(end);
-                            replyInput.cursorPosition = start + replacement.length;
-                            replyInput.forceActiveFocus();
+                            if (hasSel)
+                                replaceReplyRange(start, end, replacement);
+                            else
+                                replaceReplyRange(start, end, replacement, prefix.length, prefix.length + selected.length);
                         }
 
-                        function insertLinePrefix(prefix) {
-                            const pos = replyInput.cursorPosition;
+                        function insertLinePrefix(prefix, numbered) {
+                            const start = replyInput.selectionStart;
+                            const end = replyInput.selectionEnd;
                             const full = replyInput.text;
-                            const lineStart = full.lastIndexOf("\n", Math.max(0, pos - 1)) + 1;
-                            replyInput.text = full.substring(0, lineStart) + prefix + full.substring(lineStart);
-                            replyInput.cursorPosition = pos + prefix.length;
-                            replyInput.forceActiveFocus();
+                            const blockStart = full.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+                            let blockEnd = full.indexOf("\n", Math.max(start, end));
+                            if (blockEnd === -1)
+                                blockEnd = full.length;
+                            const lines = full.substring(blockStart, blockEnd).split("\n");
+                            const nextLines = [];
+                            for (let i = 0; i < lines.length; i++)
+                                nextLines.push((numbered ? `${i + 1}. ` : prefix) + lines[i]);
+                            replaceReplyRange(blockStart, blockEnd, nextLines.join("\n"));
                         }
 
                         function cycleHeading() {
@@ -3360,10 +4084,7 @@ FloatingWindow {
                                 nextLine = "## " + line.substring(2);
                             else
                                 nextLine = "# " + line;
-                            const delta = nextLine.length - line.length;
-                            replyInput.text = full.substring(0, lineStart) + nextLine + full.substring(lineEnd);
-                            replyInput.cursorPosition = Math.max(lineStart, pos + delta);
-                            replyInput.forceActiveFocus();
+                            replaceReplyRange(lineStart, lineEnd, nextLine);
                         }
 
                         function addAttachmentFiles(fileUrls) {
@@ -3467,9 +4188,9 @@ FloatingWindow {
                                 }
                                 if (resp.result && resp.result.id)
                                     replyArea.draftId = resp.result.id;
+                                replyArea.statusNotice = auto ? I18n.tr("Saved automatically", "compose") : I18n.tr("Draft saved", "compose");
                                 if (!auto) {
-                                    window.copiedNotice = I18n.tr("Draft saved", "compose");
-                                    copiedNoticeTimer.restart();
+                                    window.showToast(I18n.tr("Draft saved", "compose"));
                                 }
                                 if (replyArea.dirty)
                                     replyAutosaveTimer.restart();
@@ -3481,8 +4202,26 @@ FloatingWindow {
                             if (!t)
                                 return;
                             const last = window.previewMessage();
-                            const toList = last ? [DankMailService.parseAddress(last.from).email || last.from] : [];
-                            const ccList = (replyAll && last) ? (last.to || []).map(a => DankMailService.parseAddress(a).email || a) : [];
+                            const selfEmail = (DankMailService.accountEmail(t.accountId) || "").toLowerCase();
+                            const senderEmail = last ? (DankMailService.parseAddress(last.from).email || last.from) : "";
+                            const toList = senderEmail !== "" ? [senderEmail] : [];
+                            const seen = {};
+                            if (senderEmail !== "")
+                                seen[senderEmail.toLowerCase()] = true;
+                            if (selfEmail !== "")
+                                seen[selfEmail] = true;
+                            const ccList = [];
+                            if (replyAll && last) {
+                                const rawAll = (last.to || []).concat(last.cc || []);
+                                for (let i = 0; i < rawAll.length; i++) {
+                                    const addr = DankMailService.parseAddress(rawAll[i]).email || rawAll[i];
+                                    const key = String(addr || "").trim().toLowerCase();
+                                    if (key !== "" && !seen[key]) {
+                                        seen[key] = true;
+                                        ccList.push(String(addr).trim());
+                                    }
+                                }
+                            }
                             let subj = t.subject || "";
                             if (!/^re:/i.test(subj.trim()))
                                 subj = "Re: " + subj;
@@ -3564,17 +4303,30 @@ FloatingWindow {
                                     maximumLineCount: 1
                                 }
 
+                                StyledText {
+                                    visible: replyArea.savingDraft || replyArea.statusNotice !== ""
+                                    text: replyArea.savingDraft ? I18n.tr("Saving…", "compose") : replyArea.statusNotice
+                                    font.pixelSize: Theme.fontSizeSmall - 1
+                                    color: Theme.surfaceTextAlpha
+                                }
+
                                 DankActionButton {
+                                    id: replyAttachBtn
                                     buttonSize: 28
                                     iconSize: 16
                                     iconName: "attach_file"
+                                    onEntered: windowTooltip.show(replyAttachBtn, I18n.tr("Attach file", "compose"), "top")
+                                    onExited: windowTooltip.hide(replyAttachBtn)
                                     onClicked: DankMailService.pickFiles(I18n.tr("Attach files", "compose"), true, paths => replyArea.addAttachmentFiles(paths), () => replyFilePicker.open())
                                 }
 
                                 DankActionButton {
+                                    id: replyExpandBtn
                                     buttonSize: 28
                                     iconSize: 16
                                     iconName: "open_in_full"
+                                    onEntered: windowTooltip.show(replyExpandBtn, I18n.tr("Expand to full composer", "quick reply"), "top")
+                                    onExited: windowTooltip.hide(replyExpandBtn)
                                     onClicked: replyArea.expandToComposer()
                                 }
 
@@ -3702,7 +4454,7 @@ FloatingWindow {
                                     buttonSize: 26
                                     iconSize: 15
                                     iconName: "format_list_bulleted"
-                                    onClicked: replyArea.insertLinePrefix("- ")
+                                    onClicked: replyArea.insertLinePrefix("- ", false)
                                 }
 
                                 DankActionButton {
@@ -3710,7 +4462,7 @@ FloatingWindow {
                                     buttonSize: 26
                                     iconSize: 15
                                     iconName: "format_list_numbered"
-                                    onClicked: replyArea.insertLinePrefix("1. ")
+                                    onClicked: replyArea.insertLinePrefix("1. ", true)
                                 }
 
                                 DankActionButton {
@@ -3718,7 +4470,7 @@ FloatingWindow {
                                     buttonSize: 26
                                     iconSize: 15
                                     iconName: "format_quote"
-                                    onClicked: replyArea.insertLinePrefix("> ")
+                                    onClicked: replyArea.insertLinePrefix("> ", false)
                                 }
 
                                 DankActionButton {
@@ -3785,7 +4537,7 @@ FloatingWindow {
 
                             StyledRect {
                                 Layout.fillWidth: true
-                                implicitHeight: 96
+                                implicitHeight: Math.max(96, Math.min(240, (replyArea.previewMode ? replyPreviewText.implicitHeight : replyInput.contentHeight) + Theme.spacingS * 2 + 8))
                                 radius: Theme.cornerRadiusSmall
                                 color: Theme.surfaceContainer
                                 border.width: 1
@@ -3794,7 +4546,7 @@ FloatingWindow {
                                 DankFlickable {
                                     anchors.fill: parent
                                     anchors.margins: Theme.spacingS
-                                    contentHeight: replyArea.previewMode ? replyPreviewText.implicitHeight : replyInput.implicitHeight
+                                    contentHeight: replyArea.previewMode ? replyPreviewText.implicitHeight : Math.max(replyInput.implicitHeight, parent.height - Theme.spacingS * 2)
                                     clip: true
 
                                     TextEdit {
@@ -3802,10 +4554,13 @@ FloatingWindow {
                                         visible: !replyArea.previewMode
                                         onTextChanged: replyArea.markDirty()
                                         width: parent.width
+                                        height: Math.max(implicitHeight, parent.height)
                                         wrapMode: TextEdit.Wrap
                                         textFormat: TextEdit.PlainText
+                                        selectByMouse: true
                                         color: Theme.surfaceText
                                         selectionColor: Theme.primarySelected
+                                        selectedTextColor: Theme.surfaceText
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.fontSizeMedium
 
@@ -3846,10 +4601,12 @@ FloatingWindow {
                                         width: parent.width
                                         readOnly: true
                                         selectByMouse: true
+                                        persistentSelection: true
                                         wrapMode: TextEdit.Wrap
                                         textFormat: TextEdit.RichText
                                         color: Theme.surfaceText
                                         selectionColor: Theme.primarySelected
+                                        selectedTextColor: Theme.surfaceText
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.fontSizeMedium
                                         text: BodyFormatter.format(replyInput.text, {
@@ -3864,6 +4621,33 @@ FloatingWindow {
                                             monoSize: Theme.fontSizeSmall
                                         })
                                         onLinkActivated: link => window.openBodyLink(link)
+
+                                        Keys.onPressed: event => {
+                                            if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_A) {
+                                                replyPreviewText.selectAll();
+                                                event.accepted = true;
+                                            } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_C) {
+                                                const sel = BodyFormatter.stripSoftBreaks(replyPreviewText.selectedText);
+                                                if (sel !== "") {
+                                                    DankMailService.copyText(sel);
+                                                    window.showToast(I18n.tr("Copied selection", "attachment preview"));
+                                                    event.accepted = true;
+                                                }
+                                            }
+                                        }
+
+                                        HoverHandler {
+                                            cursorShape: replyPreviewText.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            acceptedButtons: Qt.RightButton
+                                            onPressed: mouse => {
+                                                window.openRichTextContextMenu(replyPreviewText, mouse.x, mouse.y, replyInput.text);
+                                                mouse.accepted = true;
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -3949,6 +4733,7 @@ FloatingWindow {
                         property bool sending: false
                         property string error: ""
                         property var suggestions: []
+                        property int suggestionIndex: -1
                         property bool includeAttachments: true
                         readonly property var sourceAttachments: {
                             const t = DankMailService.currentThread;
@@ -3963,6 +4748,7 @@ FloatingWindow {
                             sending = false;
                             error = "";
                             suggestions = [];
+                            suggestionIndex = -1;
                             includeAttachments = true;
                             forwardToInput.text = "";
                             forwardNote.text = "";
@@ -3971,8 +4757,42 @@ FloatingWindow {
                         function addSuggestion(email) {
                             forwardToInput.text = Recipients.appendSuggestion(forwardToInput.text, email);
                             suggestions = [];
+                            suggestionIndex = -1;
                             error = "";
                             forwardNote.forceActiveFocus();
+                        }
+
+                        function expandToComposer() {
+                            const t = DankMailService.currentThread;
+                            if (!t)
+                                return;
+                            const last = window.previewMessage();
+                            const parsed = Recipients.parseRecipientList(forwardToInput.text);
+                            let subj = t.subject || "";
+                            if (!/^fwd:/i.test(subj.trim()))
+                                subj = "Fwd: " + subj;
+                            let body = "";
+                            if (forwardNote.text.trim() !== "")
+                                body += forwardNote.text.trim() + "\n\n";
+                            if (last) {
+                                body += "---------- Forwarded message ----------\n";
+                                if (last.from)
+                                    body += "From: " + last.from + "\n";
+                                if (last.date)
+                                    body += "Date: " + Qt.formatDateTime(new Date(last.date), "ddd, d MMM yyyy HH:mm") + "\n";
+                                body += "Subject: " + (t.subject || "") + "\n";
+                                if (last.to && last.to.length > 0)
+                                    body += "To: " + last.to.join(", ") + "\n";
+                                body += "\n" + (last.bodyText || "");
+                            }
+                            composeModal.showPrefilled({
+                                "accountId": t.accountId,
+                                "to": parsed.valid,
+                                "subject": subj,
+                                "body": body,
+                                "attachments": (includeAttachments && sourceAttachments.length > 0) ? sourceAttachments : []
+                            });
+                            forwardArea.reset();
                         }
 
                         function send() {
@@ -4007,37 +4827,74 @@ FloatingWindow {
                             anchors.margins: Theme.spacingM
                             spacing: Theme.spacingS
 
-                            DankTextField {
-                                id: forwardToInput
+                            RowLayout {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 40
-                                iconName: "forward_to_inbox"
-                                placeholderText: I18n.tr("Forward to… (comma-separated)", "quick forward")
-                                onTextChanged: {
-                                    forwardArea.error = "";
-                                    forwardSuggestDebounce.restart();
-                                }
-                                onAccepted: {
-                                    if (forwardArea.suggestions.length > 0)
-                                        forwardArea.addSuggestion(forwardArea.suggestions[0].email);
-                                    else
-                                        forwardNote.forceActiveFocus();
+                                spacing: Theme.spacingXS
+
+                                DankTextField {
+                                    id: forwardToInput
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 40
+                                    iconName: "forward_to_inbox"
+                                    placeholderText: I18n.tr("Forward to… (comma-separated)", "quick forward")
+                                    onTextChanged: {
+                                        forwardArea.error = "";
+                                        forwardArea.suggestionIndex = -1;
+                                        forwardSuggestDebounce.restart();
+                                    }
+                                    onKeyPressed: event => {
+                                        if (forwardArea.suggestions.length === 0)
+                                            return;
+                                        if (event.key === Qt.Key_Down) {
+                                            forwardArea.suggestionIndex = (forwardArea.suggestionIndex + 1) % forwardArea.suggestions.length;
+                                            event.accepted = true;
+                                        } else if (event.key === Qt.Key_Up) {
+                                            forwardArea.suggestionIndex = forwardArea.suggestionIndex <= 0 ? (forwardArea.suggestions.length - 1) : (forwardArea.suggestionIndex - 1);
+                                            event.accepted = true;
+                                        } else if (event.key === Qt.Key_Escape) {
+                                            forwardArea.suggestions = [];
+                                            forwardArea.suggestionIndex = -1;
+                                            event.accepted = true;
+                                        }
+                                    }
+                                    onAccepted: {
+                                        if (forwardArea.suggestions.length > 0) {
+                                            const pick = forwardArea.suggestionIndex >= 0 && forwardArea.suggestionIndex < forwardArea.suggestions.length ? forwardArea.suggestionIndex : 0;
+                                            forwardArea.addSuggestion(forwardArea.suggestions[pick].email);
+                                        } else {
+                                            forwardNote.forceActiveFocus();
+                                        }
+                                    }
+
+                                    Timer {
+                                        id: forwardSuggestDebounce
+                                        interval: 200
+                                        repeat: false
+                                        onTriggered: {
+                                            const parts = forwardToInput.text.split(",");
+                                            const q = parts[parts.length - 1].trim();
+                                            if (q === "") {
+                                                forwardArea.suggestions = [];
+                                                forwardArea.suggestionIndex = -1;
+                                                return;
+                                            }
+                                            const thread = DankMailService.currentThread;
+                                            DankMailService.searchContacts(q, thread ? thread.accountId : "", list => {
+                                                forwardArea.suggestions = list;
+                                                forwardArea.suggestionIndex = list.length > 0 ? 0 : -1;
+                                            });
+                                        }
+                                    }
                                 }
 
-                                Timer {
-                                    id: forwardSuggestDebounce
-                                    interval: 200
-                                    repeat: false
-                                    onTriggered: {
-                                        const parts = forwardToInput.text.split(",");
-                                        const q = parts[parts.length - 1].trim();
-                                        if (q === "") {
-                                            forwardArea.suggestions = [];
-                                            return;
-                                        }
-                                        const thread = DankMailService.currentThread;
-                                        DankMailService.searchContacts(q, thread ? thread.accountId : "", list => forwardArea.suggestions = list);
-                                    }
+                                DankActionButton {
+                                    id: forwardExpandBtn
+                                    buttonSize: 32
+                                    iconSize: 16
+                                    iconName: "open_in_full"
+                                    onEntered: windowTooltip.show(forwardExpandBtn, I18n.tr("Expand to full composer", "quick reply"), "top")
+                                    onExited: windowTooltip.hide(forwardExpandBtn)
+                                    onClicked: forwardArea.expandToComposer()
                                 }
                             }
 
@@ -4052,10 +4909,12 @@ FloatingWindow {
                                     delegate: StyledRect {
                                         id: forwardSuggestion
                                         required property var modelData
+                                        required property int index
+                                        readonly property bool highlighted: forwardArea.suggestionIndex === index
                                         Layout.fillWidth: true
                                         implicitHeight: 36
                                         radius: Theme.cornerRadiusSmall
-                                        color: Theme.surfaceContainer
+                                        color: highlighted ? Theme.primaryContainer : Theme.surfaceContainer
 
                                         RowLayout {
                                             anchors.fill: parent
@@ -4066,26 +4925,28 @@ FloatingWindow {
                                             DankIcon {
                                                 name: forwardSuggestion.modelData.source === "google" ? "person" : "history"
                                                 size: Theme.iconSizeSmall
-                                                color: Theme.surfaceTextMedium
+                                                color: forwardSuggestion.highlighted ? Theme.onPrimaryContainer : Theme.surfaceTextMedium
                                             }
 
                                             StyledText {
                                                 text: forwardSuggestion.modelData.name !== "" ? forwardSuggestion.modelData.name : forwardSuggestion.modelData.email
                                                 font.pixelSize: Theme.fontSizeSmall
                                                 font.weight: Font.Medium
+                                                color: forwardSuggestion.highlighted ? Theme.onPrimaryContainer : Theme.surfaceText
                                             }
 
                                             StyledText {
                                                 Layout.fillWidth: true
                                                 text: forwardSuggestion.modelData.name !== "" ? forwardSuggestion.modelData.email : ""
                                                 font.pixelSize: Theme.fontSizeSmall
-                                                color: Theme.surfaceTextAlpha
+                                                color: forwardSuggestion.highlighted ? Theme.onPrimaryContainer : Theme.surfaceTextAlpha
                                                 maximumLineCount: 1
                                             }
                                         }
 
                                         StateLayer {
                                             stateColor: Theme.primary
+                                            onEntered: forwardArea.suggestionIndex = forwardSuggestion.index
                                             onClicked: forwardArea.addSuggestion(forwardSuggestion.modelData.email)
                                         }
                                     }
@@ -4223,7 +5084,7 @@ FloatingWindow {
 
                     StyledText {
                         Layout.fillWidth: true
-                        text: bodyText.hoveredLink !== "" ? bodyText.hoveredLink : I18n.tr("Plain-text preview — open in web for the full message.", "preview footer")
+                        text: bodyText.hoveredLink !== "" ? bodyText.hoveredLink : I18n.tr("Plain-text preview — right-click to copy links or text, or press O to open externally.", "preview footer")
                         font.pixelSize: Theme.fontSizeSmall
                         color: bodyText.hoveredLink !== "" ? Theme.primary : Theme.surfaceTextAlpha
                         elide: Text.ElideMiddle
@@ -4240,6 +5101,7 @@ FloatingWindow {
 
                     RowLayout {
                         Layout.fillWidth: true
+                        Layout.preferredWidth: 0
                         spacing: Theme.spacingS
 
                         DankIcon {
@@ -4263,13 +5125,42 @@ FloatingWindow {
                         }
 
                         DankActionButton {
+                            id: copyDraftSubjectBtn
                             visible: !!DankMailService.currentDraft && !!DankMailService.currentDraft.subject
                             buttonSize: 28
                             iconSize: 16
                             iconName: "content_copy"
+                            onEntered: windowTooltip.show(copyDraftSubjectBtn, I18n.tr("Copy subject", "preview header"), "bottom")
+                            onExited: windowTooltip.hide(copyDraftSubjectBtn)
                             onClicked: {
                                 if (DankMailService.currentDraft && DankMailService.currentDraft.subject)
                                     window.copyWithFeedback(DankMailService.currentDraft.subject);
+                            }
+                        }
+
+                        StyledRect {
+                            visible: !!DankMailService.currentDraft && ((DankMailService.currentDraft.threadId || 0) > 0 || (DankMailService.currentDraft.inReplyTo || "") !== "")
+                            implicitWidth: draftReplyBadgeRow.implicitWidth + Theme.spacingM * 2
+                            implicitHeight: 24
+                            radius: 12
+                            color: Theme.primaryContainer
+
+                            RowLayout {
+                                id: draftReplyBadgeRow
+                                anchors.centerIn: parent
+                                spacing: 4
+
+                                DankIcon {
+                                    name: "reply"
+                                    size: 13
+                                    color: Theme.onPrimaryContainer
+                                }
+
+                                StyledText {
+                                    text: I18n.tr("Replying in thread", "compose")
+                                    font.pixelSize: Theme.fontSizeSmall - 1
+                                    color: Theme.onPrimaryContainer
+                                }
                             }
                         }
 
@@ -4336,18 +5227,61 @@ FloatingWindow {
                                     "bcc": d.bcc || [],
                                     "attachments": d.attachments || [],
                                     "draftId": d.id,
+                                    "threadId": d.threadId || 0,
+                                    "providerThreadId": d.providerThreadId || "",
+                                    "inReplyTo": d.inReplyTo || "",
                                     "htmlBody": d.htmlBody || "",
-                                    "format": d.format || "auto"
+                                    "format": d.format || "markdown"
                                 });
                             }
                         }
 
                         DankActionButton {
+                            id: draftDelHeadBtn
+                            visible: !window.confirmDeleteDraft
                             iconName: "delete"
                             iconColor: Theme.error
-                            onClicked: {
-                                if (DankMailService.currentDraft)
-                                    DankMailService.deleteDraft(DankMailService.currentDraft.id, null);
+                            onEntered: windowTooltip.show(draftDelHeadBtn, I18n.tr("Delete draft", "drafts"), "bottom")
+                            onExited: windowTooltip.hide(draftDelHeadBtn)
+                            onClicked: window.confirmDeleteDraft = true
+                        }
+
+                        RowLayout {
+                            visible: window.confirmDeleteDraft
+                            spacing: Theme.spacingXS
+
+                            StyledRect {
+                                implicitWidth: draftConfirmDelLbl.implicitWidth + Theme.spacingM * 2
+                                implicitHeight: 28
+                                radius: 14
+                                color: Theme.error
+
+                                StyledText {
+                                    id: draftConfirmDelLbl
+                                    anchors.centerIn: parent
+                                    text: I18n.tr("Delete?", "drafts")
+                                    font.pixelSize: Theme.fontSizeSmall
+                                    font.weight: Font.DemiBold
+                                    color: Theme.surface
+                                }
+
+                                StateLayer {
+                                    stateColor: Theme.surface
+                                    cornerRadius: 14
+                                    onClicked: {
+                                        window.confirmDeleteDraft = false;
+                                        window.closeAttachmentPreview();
+                                        if (DankMailService.currentDraft)
+                                            DankMailService.deleteDraft(DankMailService.currentDraft.id, null);
+                                    }
+                                }
+                            }
+
+                            DankActionButton {
+                                buttonSize: 28
+                                iconSize: 16
+                                iconName: "close"
+                                onClicked: window.confirmDeleteDraft = false
                             }
                         }
                     }
@@ -4402,6 +5336,112 @@ FloatingWindow {
 
                     Flow {
                         Layout.fillWidth: true
+                        spacing: 4
+                        visible: DankMailService.currentDraft !== null && (DankMailService.currentDraft.cc || []).length > 0
+
+                        StyledText {
+                            text: I18n.tr("Cc", "preview header") + ":"
+                            font.pixelSize: Theme.fontSizeSmall
+                            font.weight: Font.Medium
+                            color: Theme.surfaceTextMedium
+                        }
+
+                        Repeater {
+                            model: DankMailService.currentDraft ? (DankMailService.currentDraft.cc || []) : []
+
+                            delegate: StyledRect {
+                                id: draftCcChip
+                                required property string modelData
+                                width: draftCcRow.implicitWidth + Theme.spacingM
+                                height: 22
+                                radius: 11
+                                color: Theme.surfaceContainerHigh
+
+                                RowLayout {
+                                    id: draftCcRow
+                                    anchors.centerIn: parent
+                                    spacing: 4
+
+                                    StyledText {
+                                        text: DankMailService.formatAddressFull(draftCcChip.modelData)
+                                        font.pixelSize: Theme.fontSizeSmall
+                                    }
+
+                                    DankIcon {
+                                        name: "content_copy"
+                                        size: 12
+                                        color: Theme.surfaceTextAlpha
+                                    }
+                                }
+
+                                StateLayer {
+                                    stateColor: Theme.primary
+                                    onClicked: window.copyWithFeedback(DankMailService.parseAddress(draftCcChip.modelData).email || draftCcChip.modelData)
+                                }
+                            }
+                        }
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        visible: DankMailService.currentDraft !== null && (DankMailService.currentDraft.bcc || []).length > 0
+
+                        StyledText {
+                            text: I18n.tr("Bcc", "preview header") + ":"
+                            font.pixelSize: Theme.fontSizeSmall
+                            font.weight: Font.Medium
+                            color: Theme.surfaceTextMedium
+                        }
+
+                        Repeater {
+                            model: DankMailService.currentDraft ? (DankMailService.currentDraft.bcc || []) : []
+
+                            delegate: StyledRect {
+                                id: draftBccChip
+                                required property string modelData
+                                width: draftBccRow.implicitWidth + Theme.spacingM
+                                height: 22
+                                radius: 11
+                                color: Theme.surfaceContainerHigh
+
+                                RowLayout {
+                                    id: draftBccRow
+                                    anchors.centerIn: parent
+                                    spacing: 4
+
+                                    StyledText {
+                                        text: DankMailService.formatAddressFull(draftBccChip.modelData)
+                                        font.pixelSize: Theme.fontSizeSmall
+                                    }
+
+                                    DankIcon {
+                                        name: "content_copy"
+                                        size: 12
+                                        color: Theme.surfaceTextAlpha
+                                    }
+                                }
+
+                                StateLayer {
+                                    stateColor: Theme.primary
+                                    onClicked: window.copyWithFeedback(DankMailService.parseAddress(draftBccChip.modelData).email || draftBccChip.modelData)
+                                }
+                            }
+                        }
+                    }
+
+                    StyledText {
+                        visible: window.copiedNotice !== ""
+                        Layout.fillWidth: true
+                        text: window.copiedNotice
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: Theme.primary
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
                         spacing: Theme.spacingXS
                         visible: DankMailService.currentDraft !== null && (DankMailService.currentDraft.attachments || []).length > 0
 
@@ -4411,47 +5451,77 @@ FloatingWindow {
                             delegate: StyledRect {
                                 id: draftAttPreviewChip
                                 required property var modelData
+                                required property int index
                                 property bool opening: false
+                                readonly property bool activePreview: window.attachmentPreviewActive && window.attachmentKey(window.previewAttachment) === window.attachmentKey(modelData)
                                 width: draftAttPreviewRow.implicitWidth + Theme.spacingL
                                 height: 28
                                 radius: 14
-                                color: Theme.surfaceContainerHigh
+                                color: activePreview ? Theme.primaryContainer : Theme.surfaceContainerHigh
                                 border.width: 1
-                                border.color: Theme.outlineMedium
+                                border.color: activePreview ? Theme.primary : Theme.outlineMedium
 
                                 RowLayout {
                                     id: draftAttPreviewRow
                                     anchors.centerIn: parent
                                     spacing: Theme.spacingXS
 
-                                    DankIcon {
-                                        name: draftAttPreviewChip.opening ? "progress_activity" : "attach_file"
-                                        size: Theme.iconSizeSmall
-                                        color: Theme.primary
-                                    }
+                                    Item {
+                                        implicitWidth: draftAttMainRow.implicitWidth
+                                        implicitHeight: 26
 
-                                    StyledText {
-                                        text: draftAttPreviewChip.modelData.filename + (window.formatSize(draftAttPreviewChip.modelData.size) !== "" ? "  ·  " + window.formatSize(draftAttPreviewChip.modelData.size) : "")
-                                        font.pixelSize: Theme.fontSizeSmall
-                                        maximumLineCount: 1
-                                    }
-                                }
+                                        RowLayout {
+                                            id: draftAttMainRow
+                                            anchors.centerIn: parent
+                                            spacing: Theme.spacingXS
 
-                                StateLayer {
-                                    disabled: draftAttPreviewChip.opening
-                                    stateColor: Theme.primary
-                                    cornerRadius: 14
-                                    onClicked: {
-                                        const d = DankMailService.currentDraft;
-                                        if (!d)
-                                            return;
-                                        draftAttPreviewChip.opening = true;
-                                        DankMailService.openDraftAttachment(d, draftAttPreviewChip.modelData, resp => {
-                                            draftAttPreviewChip.opening = false;
-                                            if (resp && resp.error) {
-                                                window.operationError = I18n.tr("Could not open attachment %1: %2", "attachments").arg(draftAttPreviewChip.modelData.filename || "").arg(String(resp.error));
+                                            DankIcon {
+                                                name: draftAttPreviewChip.opening ? "progress_activity" : "attach_file"
+                                                size: Theme.iconSizeSmall
+                                                color: draftAttPreviewChip.activePreview ? Theme.onPrimaryContainer : Theme.primary
                                             }
-                                        });
+
+                                            StyledText {
+                                                text: draftAttPreviewChip.modelData.filename + (window.formatSize(draftAttPreviewChip.modelData.size) !== "" ? "  ·  " + window.formatSize(draftAttPreviewChip.modelData.size) : "")
+                                                color: draftAttPreviewChip.activePreview ? Theme.onPrimaryContainer : Theme.surfaceText
+                                                font.pixelSize: Theme.fontSizeSmall
+                                                maximumLineCount: 1
+                                            }
+                                        }
+
+                                        StateLayer {
+                                            disabled: draftAttPreviewChip.opening
+                                            stateColor: Theme.primary
+                                            cornerRadius: 12
+                                            onClicked: {
+                                                if (draftAttPreviewChip.activePreview) {
+                                                    window.closeAttachmentPreview();
+                                                    return;
+                                                }
+                                                window.openDraftAttachmentPreview(DankMailService.currentDraft, draftAttPreviewChip.modelData, draftAttPreviewChip.index);
+                                            }
+                                        }
+                                    }
+
+                                    DankActionButton {
+                                        id: draftAttExtBtn
+                                        buttonSize: 22
+                                        iconSize: 14
+                                        iconName: "open_in_new"
+                                        iconColor: draftAttPreviewChip.activePreview ? Theme.onPrimaryContainer : Theme.surfaceTextMedium
+                                        onEntered: windowTooltip.show(draftAttExtBtn, I18n.tr("Open with app", "attachment preview"), "bottom")
+                                        onExited: windowTooltip.hide(draftAttExtBtn)
+                                        onClicked: {
+                                            const d = DankMailService.currentDraft;
+                                            if (!d)
+                                                return;
+                                            draftAttPreviewChip.opening = true;
+                                            DankMailService.openDraftAttachment(d, draftAttPreviewChip.modelData, resp => {
+                                                draftAttPreviewChip.opening = false;
+                                                if (resp && resp.error)
+                                                    window.operationError = I18n.tr("Could not open attachment %1: %2", "attachments").arg(draftAttPreviewChip.modelData.filename || "").arg(String(resp.error));
+                                            });
+                                        }
                                     }
                                 }
                             }
@@ -4468,25 +5538,23 @@ FloatingWindow {
                         id: draftBodyFlick
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        // Same anti-shrink lock as the reading pane body.
                         Layout.minimumWidth: 0
                         contentHeight: draftBodyPreview.implicitHeight + Theme.spacingL * 2
                         clip: true
 
                         TextEdit {
                             id: draftBodyPreview
-                            // Fixed offset from the viewport's left edge —
-                            // never a centering anchor against the content
-                            // item, whose width can lag window resizes.
                             x: Theme.spacingL
                             y: Theme.spacingL
                             width: Math.min(draftBodyFlick.width - Theme.spacingL * 2, 760)
                             readOnly: true
                             selectByMouse: true
+                            persistentSelection: true
                             wrapMode: TextEdit.Wrap
                             textFormat: TextEdit.RichText
                             color: Theme.surfaceText
                             selectionColor: Theme.primarySelected
+                            selectedTextColor: Theme.surfaceText
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontSizeMedium
                             text: {
@@ -4511,8 +5579,33 @@ FloatingWindow {
                             }
                             onLinkActivated: link => window.openBodyLink(link)
 
+                            Keys.onPressed: event => {
+                                if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_A) {
+                                    draftBodyPreview.selectAll();
+                                    event.accepted = true;
+                                } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_C) {
+                                    const sel = BodyFormatter.stripSoftBreaks(draftBodyPreview.selectedText);
+                                    if (sel !== "") {
+                                        DankMailService.copyText(sel);
+                                        window.showToast(I18n.tr("Copied selection", "attachment preview"));
+                                        event.accepted = true;
+                                    }
+                                }
+                            }
+
                             HoverHandler {
                                 cursorShape: draftBodyPreview.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                acceptedButtons: Qt.RightButton
+                                onPressed: mouse => {
+                                    const d = DankMailService.currentDraft;
+                                    const raw = d ? (d.body || d.htmlBody || "") : "";
+                                    window.openRichTextContextMenu(draftBodyPreview, mouse.x, mouse.y, raw);
+                                    mouse.accepted = true;
+                                }
                             }
                         }
                     }
@@ -4600,6 +5693,7 @@ FloatingWindow {
                 }
                 onStepAttachmentRequested: delta => window.stepAttachmentPreview(delta)
                 onCloseRequested: window.closeAttachmentPreview()
+                onCopiedNotice: msg => window.showToast(msg)
             }
         }
     }
@@ -4694,6 +5788,11 @@ FloatingWindow {
             window.saveAttachmentAs(window.previewAttachment);
         }
         onStepAttachmentRequested: delta => window.stepAttachmentPreview(delta)
+        onCopiedNotice: msg => window.showToast(msg)
+    }
+
+    DankContextMenu {
+        id: windowContextMenu
     }
 
     DankTooltip {

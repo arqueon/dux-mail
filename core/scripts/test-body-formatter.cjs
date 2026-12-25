@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../../quickshell/Common/BodyFormatter.js'), 'utf8');
-const {format, safeUrl, unwrapUrl, extractLinks, sanitizeDraftHtml} = vm.runInNewContext(source.replace(/^\.pragma library\s*/, '') + '\n({format, safeUrl, unwrapUrl, extractLinks, sanitizeDraftHtml})');
+const {format, safeUrl, unwrapUrl, extractLinks, sanitizeDraftHtml, stripSoftBreaks} = vm.runInNewContext(source.replace(/^\.pragma library\s*/, '') + '\n({format, safeUrl, unwrapUrl, extractLinks, sanitizeDraftHtml, stripSoftBreaks})');
 test('distilled headings, paragraphs, lists, quotes, code and tables retain structure', () => {
  const html = format('# Heading\r\n\r\nFirst line\r\nsecond line\n\n- one\n- two\n\n2. second\n3. third\n\n> quoted\n>> nested\n\n```js\n<a> & code\n```\n\n| A | B |\n| --- | --- |\n| **bold** | value |');
  for (const term of ['<b>Heading</b>', 'First line<br>second line', '<ul><li>one</li><li>two</li></ul>', '<ol start="2">', '<blockquote', '&lt;a&gt; &amp; code', '<table', '<th>A</th>', '<td><b>bold</b></td>']) assert.ok(html.includes(term), term);
@@ -109,4 +109,13 @@ test('markdownItalics and sanitizeDraftHtml support rich draft authoring safely'
  assert.ok(!clean.includes('javascript:'));
  assert.ok(!clean.includes('onclick'));
  assert.ok(clean.includes('href="https://example.org"'));
+});
+
+test('stripSoftBreaks, heading sizing, and GFM task lists render cleanly', () => {
+ assert.equal(stripSoftBreaks('foo\u200bbar\u2029baz'), 'foobar\nbaz');
+ const html = format('# Big\n## Mid\n\n- [x] Done\n- [ ] Pending', {markdownItalics: true});
+ assert.ok(html.includes('font-size:132%'), html);
+ assert.ok(html.includes('font-size:118%'), html);
+ assert.ok(html.includes('☑ Done'), html);
+ assert.ok(html.includes('☐ Pending'), html);
 });

@@ -115,6 +115,16 @@ func BuildCompose(from string, d provider.ComposeDraft) ([]byte, error) {
 		h.add("Bcc", formatAddrList(bcc))
 	}
 	h.add("Subject", encodeHeader(d.Subject))
+	if id := ensureAngle(d.InReplyTo); id != "" {
+		h.add("In-Reply-To", id)
+		refs := strings.TrimSpace(d.References)
+		if refs == "" {
+			refs = id
+		} else if !strings.Contains(refs, id) {
+			refs += " " + id
+		}
+		h.add("References", refs)
+	}
 	return assembleMessage(h, d.Body, d.HTMLBody, d.Format, d.Attachments)
 }
 

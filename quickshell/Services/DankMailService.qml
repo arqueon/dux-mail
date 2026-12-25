@@ -42,6 +42,13 @@ Singleton {
     property string daemonBuildTime: ""
     property var mcpStatus: null
     property var defaultMailStatus: null
+    property var externalTargets: ({
+        "apps": [],
+        "profiles": [],
+        "defaultApp": "browser",
+        "accounts": []
+    })
+    property bool syncing: false
 
     property var accounts: []
     property var threads: []
@@ -172,9 +179,11 @@ Singleton {
     }
 
     function copyText(text) {
-        if (!text || String(text).trim() === "")
+        if (text === undefined || text === null)
             return;
-        const val = String(text).trim();
+        const val = String(text).replace(/\u200b/g, "").replace(/\u2029/g, "\n").trim();
+        if (val === "")
+            return;
         try {
             Quickshell.clipboardText = val;
         } catch (e) {}
@@ -388,6 +397,7 @@ Singleton {
             refreshAccounts();
             refreshLabels(false);
             refreshMCPStatus();
+            refreshExternalTargets();
             refreshDebounce.restart();
             break;
         case "mcp.changed":
@@ -401,6 +411,7 @@ Singleton {
             break;
         case "settings.changed":
             refreshSettings();
+            refreshExternalTargets();
             break;
         case "ui.show":
             windowActionRequested("show");
@@ -484,6 +495,7 @@ Singleton {
         refreshStatus();
         refreshMCPStatus();
         refreshDefaultMailStatus();
+        refreshExternalTargets();
     }
 
     function refreshDrafts(remote) {
@@ -580,6 +592,89 @@ Singleton {
         });
     }
 
+    function refreshExternalTargets(callback) {
+        sendRequest("system.externalTargets", null, resp => {
+            if (!resp.error && resp.result)
+                externalTargets = resp.result;
+            if (callback)
+                callback(resp);
+        });
+    }
+
+    function externalAccountInfo(accountId) {
+        const list = (externalTargets && externalTargets.accounts) ? externalTargets.accounts : [];
+        for (let i = 0; i < list.length; i++) {
+            if (list[i].accountId === accountId)
+                return list[i];
+        }
+        return null;
+    }
+
+    function externalAppName(appId) {
+        const apps = (externalTargets && externalTargets.apps) ? externalTargets.apps : [];
+        for (let i = 0; i < apps.length; i++) {
+            if (apps[i].id === appId)
+                return apps[i].name;
+        }
+        switch (appId) {
+        case "nimbra":
+            return "Nimbra";
+        case "thunderbird":
+            return "Thunderbird";
+        case "evolution":
+            return "Evolution";
+        default:
+            return I18n.tr("Browser", "external open");
+        }
+    }
+
+    function effectiveExternalApp(accountId) {
+        const info = externalAccountInfo(accountId);
+        if (info && info.defaultApp)
+            return info.defaultApp;
+        if (settingsData && settingsData.externalAppByAccount && accountId && settingsData.externalAppByAccount[accountId])
+            return settingsData.externalAppByAccount[accountId];
+        if (settingsData && settingsData.externalApp)
+            return settingsData.externalApp;
+        return "browser";
+    }
+
+    function externalOpenSummary(accountId) {
+        const appId = effectiveExternalApp(accountId);
+        if (appId !== "browser")
+            return externalAppName(appId);
+        const info = externalAccountInfo(accountId);
+        const profiles = (externalTargets && externalTargets.profiles) ? externalTargets.profiles : [];
+        const overrideId = (info && info.profileOverride) ? info.profileOverride : "";
+        if (overrideId === "system")
+            return I18n.tr("System browser", "external open");
+        let prof = null;
+        if (overrideId !== "") {
+            for (let i = 0; i < profiles.length; i++) {
+                if (profiles[i].id === overrideId) {
+                    prof = profiles[i];
+                    break;
+                }
+            }
+        }
+        if (!prof && info && info.matchedProfile)
+            prof = info.matchedProfile;
+        if (prof)
+            return `${prof.browserName} (${prof.profileName})`;
+        return I18n.tr("Browser", "external open");
+    }
+
+    function convertFormat(fromFmt, toFmt, content, callback) {
+        sendRequest("mail.convertFormat", {
+            "from": fromFmt || "plain",
+            "to": toFmt || "markdown",
+            "content": content || ""
+        }, resp => {
+            if (callback)
+                callback(resp);
+        });
+    }
+
     function setDefaultMailApp(callback) {
         sendRequest("system.setDefaultMail", {}, resp => {
             if (!resp.error && resp.result)
@@ -662,8 +757,10 @@ Singleton {
     // and republishes.
     function updateSettings(patch, callback) {
         sendRequest("settings.set", patch, resp => {
-            if (!resp.error && resp.result)
+            if (!resp.error && resp.result) {
                 settingsData = resp.result;
+                refreshExternalTargets();
+            }
             if (callback)
                 callback(resp);
         });
@@ -1009,12 +1106,36 @@ Singleton {
         });
     }
 
+    function fetchDraftAttachment(draft, att, callback) {
+        sendRequest("attachments.fetch", {
+            "draftId": (draft && draft.id) ? draft.id : "",
+            "accountId": (draft && draft.accountId) ? draft.accountId : "",
+            "messageId": (att && att.messageId) ? att.messageId : ((draft && draft.providerMessageId) ? draft.providerMessageId : ""),
+            "attachmentId": (att && att.attachmentId) ? att.attachmentId : "",
+            "filename": (att && att.filename) ? att.filename : "",
+            "path": (att && att.path) ? att.path : ""
+        }, resp => {
+            if (callback)
+                callback(resp);
+        });
+    }
+
     function previewAttachmentText(path, lineOffset, lineLimit, maxBytes, callback) {
         sendRequest("attachments.previewText", {
             "path": path || "",
             "lineOffset": lineOffset || 0,
             "lineLimit": lineLimit || 500,
             "maxBytes": maxBytes || 262144
+        }, resp => {
+            if (callback)
+                callback(resp);
+        });
+    }
+
+    function previewAttachmentTextAll(path, maxBytes, callback) {
+        sendRequest("attachments.previewTextAll", {
+            "path": path || "",
+            "maxBytes": maxBytes || 2097152
         }, resp => {
             if (callback)
                 callback(resp);
@@ -1125,10 +1246,26 @@ Singleton {
         });
     }
 
-    function openWeb(id) {
-        sendRequest("ui.openLink", {
+    function openWeb(id, opts, callback) {
+        const params = {
             "id": id
-        }, null);
+        };
+        if (opts) {
+            if (opts.messageId)
+                params.messageId = opts.messageId;
+            if (opts.target)
+                params.target = opts.target;
+            if (opts.profile)
+                params.profile = opts.profile;
+            if (opts.forceEml)
+                params.forceEml = true;
+        }
+        sendRequest("ui.openLink", params, resp => {
+            if (resp && resp.error)
+                opFailed("ui.openLink", resp.error);
+            if (callback)
+                callback(resp);
+        });
     }
 
     // contactsNeedReauth: some account's token predates the contacts
@@ -1171,6 +1308,12 @@ Singleton {
                 params.attachments = extra.attachments;
             if (extra.draftId && extra.draftId !== "")
                 params.draftId = extra.draftId;
+            if (extra.threadId && extra.threadId > 0)
+                params.threadId = extra.threadId;
+            if (extra.providerThreadId && extra.providerThreadId !== "")
+                params.providerThreadId = extra.providerThreadId;
+            if (extra.inReplyTo && extra.inReplyTo !== "")
+                params.inReplyTo = extra.inReplyTo;
             if (extra.htmlBody && extra.htmlBody !== "")
                 params.htmlBody = extra.htmlBody;
             if (extra.format && extra.format !== "")
@@ -1199,6 +1342,12 @@ Singleton {
                 params.attachments = extra.attachments;
             if (extra.draftId && extra.draftId !== "")
                 params.draftId = extra.draftId;
+            if (extra.threadId && extra.threadId > 0)
+                params.threadId = extra.threadId;
+            if (extra.providerThreadId && extra.providerThreadId !== "")
+                params.providerThreadId = extra.providerThreadId;
+            if (extra.inReplyTo && extra.inReplyTo !== "")
+                params.inReplyTo = extra.inReplyTo;
             if (extra.htmlBody && extra.htmlBody !== "")
                 params.htmlBody = extra.htmlBody;
             if (extra.format && extra.format !== "")
@@ -1270,7 +1419,11 @@ Singleton {
     }
 
     function syncNow() {
+        if (syncing)
+            return;
+        syncing = true;
         sendRequest("system.sync", {}, resp => {
+            syncing = false;
             if (resp.error)
                 log.warn("system.sync:", resp.error);
             resetArchiveHistory(true);

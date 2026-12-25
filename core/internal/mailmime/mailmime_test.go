@@ -411,3 +411,58 @@ func TestBuildRejectsAttachmentWithoutSource(t *testing.T) {
 		t.Fatalf("expected BuildDraft to fail closed on unresolved attachment, got err=%v", err)
 	}
 }
+
+func TestGoldmarkParenLinksTaskListsAndConvertFormat(t *testing.T) {
+	md := strings.Join([]string{
+		"- [x] Done task",
+		"- [ ] Open task",
+		"",
+		"See [Go (language)](https://en.wikipedia.org/wiki/Go_(programming_language)) and https://example.org.",
+	}, "\n")
+	frag := RenderMarkdownFragment(md)
+	for _, want := range []string{
+		"&#9745; Done task",
+		"&#9744; Open task",
+		`href="https://en.wikipedia.org/wiki/Go_(programming_language)"`,
+		`href="https://example.org"`,
+	} {
+		if !strings.Contains(frag, want) {
+			t.Errorf("fragment missing %q:\n%s", want, frag)
+		}
+	}
+
+	convertedHTML := ConvertFormat("markdown", "html", "**Hello** [UDG](https://udg.mx)")
+	if !strings.Contains(convertedHTML, "<strong>Hello</strong>") || !strings.Contains(convertedHTML, `href="https://udg.mx"`) {
+		t.Errorf("ConvertFormat markdown->html unexpected: %q", convertedHTML)
+	}
+	convertedPlain := ConvertFormat("html", "plain", "<p>Hello <strong>world</strong></p>")
+	if !strings.Contains(convertedPlain, "Hello world") || strings.Contains(convertedPlain, "<strong>") || strings.Contains(convertedPlain, "**") {
+		t.Errorf("ConvertFormat html->plain unexpected: %q", convertedPlain)
+	}
+	convertedMD := ConvertFormat("html", "markdown", "<p>Hello <strong>world</strong></p>")
+	if !strings.Contains(convertedMD, "**world**") {
+		t.Errorf("ConvertFormat html->markdown unexpected: %q", convertedMD)
+	}
+}
+
+func TestBuildComposePreservesReplyThreadingHeaders(t *testing.T) {
+	raw, err := BuildCompose(self, provider.ComposeDraft{
+		ProviderThreadID: "th-42",
+		InReplyTo:        "msg-99@mail.example.com",
+		References:       "<root-1@mail.example.com>",
+		To:               []string{"ada@example.com"},
+		Subject:          "Re: Expanded reply",
+		Body:             "Answer from full composer",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, _ := parse(t, raw)
+	if got := msg.Header.Get("In-Reply-To"); got != "<msg-99@mail.example.com>" {
+		t.Errorf("In-Reply-To = %q", got)
+	}
+	wantRefs := "<root-1@mail.example.com> <msg-99@mail.example.com>"
+	if got := msg.Header.Get("References"); got != wantRefs {
+		t.Errorf("References = %q, want %q", got, wantRefs)
+	}
+}

@@ -12,10 +12,13 @@ Rectangle {
     property string label: ""
     property string iconName: ""
     property bool ignoreLeftRightKeys: false
+    property bool clearable: false
     property alias topPadding: input.topPadding
     property alias bottomPadding: input.bottomPadding
+    readonly property bool fieldFocused: input.activeFocus
 
     signal accepted
+    signal cleared
     // Raw key events of the inner field; set event.accepted = true to consume.
     signal keyPressed(var event)
 
@@ -52,7 +55,9 @@ Rectangle {
 
         TextField {
             id: input
-            width: parent.width - (root.iconName !== "" ? Theme.iconSize - 6 + Theme.spacingS : 0)
+            width: parent.width
+                - (root.iconName !== "" ? Theme.iconSize - 6 + Theme.spacingS : 0)
+                - (clearBtn.visible ? clearBtn.width + Theme.spacingXS : 0)
             anchors.verticalCenter: parent.verticalCenter
             background: null
             color: Theme.surfaceText
@@ -80,6 +85,33 @@ Rectangle {
                 font.pixelSize: Theme.fontSizeMedium
                 verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight
+            }
+        }
+
+        Item {
+            id: clearBtn
+            visible: root.clearable && input.text !== "" && !root.readOnly
+            width: 24
+            height: 24
+            anchors.verticalCenter: parent.verticalCenter
+
+            DankIcon {
+                anchors.centerIn: parent
+                name: "close"
+                size: 16
+                color: clearMouse.containsMouse ? Theme.surfaceText : Theme.surfaceVariantText
+            }
+
+            MouseArea {
+                id: clearMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    input.text = "";
+                    root.cleared();
+                    input.forceActiveFocus();
+                }
             }
         }
     }

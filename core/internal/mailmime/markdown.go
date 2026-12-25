@@ -3,35 +3,44 @@ package mailmime
 import (
 	"fmt"
 	"html"
+	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
+
+	"github.com/arqueon/dux-mail/core/internal/mailtext"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	east "github.com/yuin/goldmark/extension/ast"
+	"github.com/yuin/goldmark/text"
 )
 
 var (
-	reHeadingLine   = regexp.MustCompile(`^\s*(#{1,6})\s+(.+?)\s*$`)
-	reHRLine        = regexp.MustCompile(`^\s*(?:-{3,}|\*{3,}|_{3,})\s*$`)
+	reHeadingDetect = regexp.MustCompile(`(?m)^\s*#{1,6}\s+\S`)
+	reHRDetect      = regexp.MustCompile(`(?m)^\s*(?:-{3,}|\*{3,}|_{3,})\s*$`)
 	reFenceLine     = regexp.MustCompile("(?m)^\\s*```")
 	reQuoteLine     = regexp.MustCompile(`(?m)^\s*>\s*\S`)
-	reListLine      = regexp.MustCompile(`^(\s*)(?:([-+*])|(\d+)[.)])\s+(.+)$`)
 	reListDetect    = regexp.MustCompile(`(?m)^\s*(?:[-+*]|\d+[.)])\s+\S`)
 	reTableSepLine  = regexp.MustCompile(`^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$`)
 	reMdLink        = regexp.MustCompile(`\[([^\]]+)\]\((https?://[^\s()]+|mailto:[^\s()]+)\)`)
 	reCodeSpan      = regexp.MustCompile("`([^`\n]+)`")
-	reBoldItalic    = regexp.MustCompile(`\*\*\*([^*\n]+)\*\*\*`)
 	reBoldStar      = regexp.MustCompile(`\*\*([^*\n]+)\*\*`)
 	reBoldUnder     = regexp.MustCompile(`(^|[\s(])__([^_\n]+)__`)
 	reStrike        = regexp.MustCompile(`~~([^~\n]+)~~`)
 	reItalicStar    = regexp.MustCompile(`(^|[\s(«"'])\*([^\s*][^*\n]*?)\*`)
 	reItalicUnder   = regexp.MustCompile(`(^|[\s(«"'])_([^\s_][^_\n]*?)_`)
-	reHeadingDetect = regexp.MustCompile(`(?m)^\s*#{1,6}\s+\S`)
-	reHRDetect      = regexp.MustCompile(`(?m)^\s*(?:-{3,}|\*{3,}|_{3,})\s*$`)
 
 	// Outgoing HTML sanitization patterns (strip active scripts/frames/handlers).
 	reDangerousBlock = regexp.MustCompile(`(?is)<\s*(script|iframe|object|embed|applet|form)\b[^>]*>.*?<\s*/\s*(script|iframe|object|embed|applet|form)\s*>`)
 	reDangerousTag   = regexp.MustCompile(`(?is)<\s*/?\s*(script|iframe|object|embed|applet|form|meta|base)\b[^>]*>`)
 	reEventAttr      = regexp.MustCompile(`(?i)\s+on[a-z0-9_]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)`)
 	reUnsafeHref     = regexp.MustCompile(`(?i)\b(href|src)\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text/html)[^']*'|(?:\s*(?:javascript|vbscript|data\s*:\s*text/html)[^\s>]*))`)
+
+	mdParser = goldmark.New(
+		goldmark.WithExtensions(
+			extension.GFM,
+		),
+	)
 )
 
 // HasMarkdownFormatting reports whether body uses Markdown constructs that
@@ -64,13 +73,75 @@ func HasMarkdownFormatting(body string) bool {
 	return false
 }
 
+// RenderMarkdownFragment converts Markdown (CommonMark + GFM via goldmark)
+// into email-safe inline-styled HTML without the outer <html>/<body> wrapper.
+func RenderMarkdownFragment(body string) string {
+	normalized := strings.ReplaceAll(body, "\r\n", "\n")
+	src := []byte(normalized)
+	doc := mdParser.Parser().Parse(text.NewReader(src))
+	var out strings.Builder
+	renderMDChildren(&out, doc, src, 0)
+	return strings.TrimSpace(out.String())
+}
+
 // RenderMarkdownHTML renders Markdown text into a complete, email-client-safe
 // UTF-8 HTML document with inline styles suitable for Gmail, Outlook, Apple Mail,
 // and standard desktop/mobile MUAs.
 func RenderMarkdownHTML(body string) string {
-	normalized := strings.ReplaceAll(body, "\r\n", "\n")
-	inner := renderMarkdownBlocks(normalized, 0)
-	return wrapHTMLDocument(inner)
+	return wrapHTMLDocument(RenderMarkdownFragment(body))
+}
+
+// ConvertFormat converts draft content between composer formats ("markdown",
+// "html", "plain") using the exact same backend engine that sends messages.
+func ConvertFormat(from, to, content string) string {
+	f := strings.ToLower(strings.TrimSpace(from))
+	t := strings.ToLower(strings.TrimSpace(to))
+	if f == t || strings.TrimSpace(content) == "" {
+		return content
+	}
+	switch {
+	case f == "markdown" && t == "html":
+		return RenderMarkdownFragment(content)
+	case f == "markdown" && t == "plain":
+		return stripMarkdownToPlain(content)
+	case f == "html" && t == "markdown":
+		return mailtext.HTMLToText(SanitizeOutgoingHTML(content))
+	case f == "html" && t == "plain":
+		return stripMarkdownToPlain(mailtext.HTMLToText(SanitizeOutgoingHTML(content)))
+	case f == "plain" && t == "html":
+		return escapePlainForHTML(content)
+	default:
+		return content
+	}
+}
+
+func stripMarkdownToPlain(body string) string {
+	s := stripMarkdownLinksForPlain(body)
+	s = reBoldStar.ReplaceAllString(s, "$1")
+	s = reBoldUnder.ReplaceAllString(s, "$1$2")
+	s = reStrike.ReplaceAllString(s, "$1")
+	s = reCodeSpan.ReplaceAllString(s, "$1")
+	s = reItalicStar.ReplaceAllString(s, "$1$2")
+	s = reItalicUnder.ReplaceAllString(s, "$1$2")
+	return s
+}
+
+func escapePlainForHTML(s string) string {
+	paras := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n\n")
+	var b strings.Builder
+	for _, p := range paras {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		lines := strings.Split(p, "\n")
+		for i, l := range lines {
+			lines[i] = html.EscapeString(l)
+		}
+		b.WriteString("<p>")
+		b.WriteString(strings.Join(lines, "<br>\n"))
+		b.WriteString("</p>\n")
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func wrapHTMLDocument(inner string) string {
@@ -95,284 +166,269 @@ func SanitizeOutgoingHTML(raw string) string {
 	return wrapHTMLDocument(clean)
 }
 
-func renderMarkdownBlocks(text string, depth int) string {
-	lines := strings.Split(text, "\n")
-	var out strings.Builder
-	i := 0
-
-	isBlockStart := func(idx int) bool {
-		l := lines[idx]
-		trimmed := strings.TrimSpace(l)
-		if trimmed == "" {
-			return true
-		}
-		if strings.HasPrefix(trimmed, "```") ||
-			strings.HasPrefix(trimmed, ">") ||
-			reHeadingLine.MatchString(l) ||
-			reHRLine.MatchString(l) ||
-			reListLine.MatchString(l) {
-			return true
-		}
-		if idx+1 < len(lines) && strings.Contains(l, "|") && reTableSepLine.MatchString(lines[idx+1]) {
-			return true
-		}
-		return false
+func safeEmailHref(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return ""
 	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https", "mailto":
+		return u
+	default:
+		return ""
+	}
+}
 
-	var parseList func() string
-	parseList = func() string {
-		m := reListLine.FindStringSubmatch(lines[i])
-		if m == nil {
-			return ""
+func renderMDChildren(out *strings.Builder, parent ast.Node, src []byte, depth int) {
+	for c := parent.FirstChild(); c != nil; c = c.NextSibling() {
+		renderMDNode(out, c, src, depth)
+	}
+}
+
+func renderMDNode(out *strings.Builder, n ast.Node, src []byte, depth int) {
+	switch node := n.(type) {
+	case *ast.Heading:
+		level := node.Level
+		if level < 1 {
+			level = 1
 		}
-		baseIndent := len(m[1])
-		ordered := m[3] != ""
-		var b strings.Builder
-		if ordered {
-			startNum, _ := strconv.Atoi(m[3])
-			if startNum > 1 {
-				fmt.Fprintf(&b, `<ol start="%d" style="margin:0 0 12px 0;padding-left:22px;">`, startNum)
+		if level > 6 {
+			level = 6
+		}
+		sizes := map[int]string{1: "22px", 2: "19px", 3: "16px", 4: "15px", 5: "14px", 6: "13px"}
+		fmt.Fprintf(out, `<h%d style="font-size:%s;font-weight:600;margin:14px 0 8px 0;line-height:1.3;">`, level, sizes[level])
+		renderMDInlineChildren(out, node, src)
+		fmt.Fprintf(out, "</h%d>\r\n", level)
+
+	case *ast.Paragraph:
+		out.WriteString(`<p style="margin:0 0 12px 0;">`)
+		renderMDInlineChildren(out, node, src)
+		out.WriteString("</p>\r\n")
+
+	case *ast.TextBlock:
+		renderMDInlineChildren(out, node, src)
+
+	case *ast.ThematicBreak:
+		out.WriteString(`<hr style="border:none;border-top:1px solid #d0d7de;margin:16px 0;">` + "\r\n")
+
+	case *ast.Blockquote:
+		out.WriteString(`<blockquote style="margin:0 0 12px 0;padding:4px 12px;border-left:3px solid #d0d7de;color:#57606a;">`)
+		if depth < 5 {
+			renderMDChildren(out, node, src, depth+1)
+		} else {
+			out.WriteString(html.EscapeString(string(node.Lines().Value(src))))
+		}
+		out.WriteString("</blockquote>\r\n")
+
+	case *ast.FencedCodeBlock:
+		out.WriteString(`<pre style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;background:#f6f8fa;padding:12px;border-radius:6px;overflow-x:auto;margin:0 0 12px 0;"><code>`)
+		var code strings.Builder
+		lines := node.Lines()
+		for i := 0; i < lines.Len(); i++ {
+			seg := lines.At(i)
+			code.Write(seg.Value(src))
+		}
+		out.WriteString(html.EscapeString(strings.TrimSuffix(code.String(), "\n")))
+		out.WriteString("</code></pre>\r\n")
+
+	case *ast.CodeBlock:
+		out.WriteString(`<pre style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;background:#f6f8fa;padding:12px;border-radius:6px;overflow-x:auto;margin:0 0 12px 0;"><code>`)
+		var code strings.Builder
+		lines := node.Lines()
+		for i := 0; i < lines.Len(); i++ {
+			seg := lines.At(i)
+			code.Write(seg.Value(src))
+		}
+		out.WriteString(html.EscapeString(strings.TrimSuffix(code.String(), "\n")))
+		out.WriteString("</code></pre>\r\n")
+
+	case *ast.List:
+		if node.IsOrdered() {
+			if node.Start > 1 {
+				fmt.Fprintf(out, `<ol start="%d" style="margin:0 0 12px 0;padding-left:22px;">`, node.Start)
 			} else {
-				b.WriteString(`<ol style="margin:0 0 12px 0;padding-left:22px;">`)
+				out.WriteString(`<ol style="margin:0 0 12px 0;padding-left:22px;">`)
 			}
 		} else {
-			b.WriteString(`<ul style="margin:0 0 12px 0;padding-left:22px;">`)
+			out.WriteString(`<ul style="margin:0 0 12px 0;padding-left:22px;">`)
 		}
-
-		for i < len(lines) {
-			cur := reListLine.FindStringSubmatch(lines[i])
-			if cur == nil || (cur[3] != "") != ordered || len(cur[1]) < baseIndent {
-				break
-			}
-			itemParts := []string{strings.TrimSpace(cur[4])}
-			i++
-			var nested strings.Builder
-			for i < len(lines) && strings.TrimSpace(lines[i]) != "" {
-				trimmedNext := strings.TrimSpace(lines[i])
-				if strings.HasPrefix(trimmedNext, "```") ||
-					strings.HasPrefix(trimmedNext, ">") ||
-					reHeadingLine.MatchString(lines[i]) ||
-					reHRLine.MatchString(lines[i]) ||
-					(i+1 < len(lines) && strings.Contains(lines[i], "|") && reTableSepLine.MatchString(lines[i+1])) {
-					break
-				}
-				if nextList := reListLine.FindStringSubmatch(lines[i]); nextList != nil {
-					if len(nextList[1]) > baseIndent {
-						nested.WriteString(parseList())
-						continue
+		for item := node.FirstChild(); item != nil; item = item.NextSibling() {
+			out.WriteString(`<li style="margin:3px 0;">`)
+			for c := item.FirstChild(); c != nil; c = c.NextSibling() {
+				switch sub := c.(type) {
+				case *ast.TextBlock:
+					renderMDInlineChildren(out, sub, src)
+				case *ast.Paragraph:
+					// Avoid extra paragraph margins for tight list items.
+					if node.IsTight {
+						renderMDInlineChildren(out, sub, src)
+					} else {
+						renderMDNode(out, sub, src, depth)
 					}
-					break
+				default:
+					renderMDNode(out, c, src, depth)
 				}
-				itemParts = append(itemParts, strings.TrimSpace(lines[i]))
-				i++
 			}
-			b.WriteString(`<li style="margin:3px 0;">`)
-			b.WriteString(renderInlineMarkdown(strings.Join(itemParts, " ")))
-			b.WriteString(nested.String())
-			b.WriteString(`</li>`)
+			out.WriteString(`</li>`)
 		}
-
-		if ordered {
-			b.WriteString(`</ol>`)
+		if node.IsOrdered() {
+			out.WriteString("</ol>\r\n")
 		} else {
-			b.WriteString(`</ul>`)
-		}
-		return b.String()
-	}
-
-	for i < len(lines) {
-		line := lines[i]
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			i++
-			continue
+			out.WriteString("</ul>\r\n")
 		}
 
-		// Fenced code block.
-		if strings.HasPrefix(trimmed, "```") {
-			i++
-			var codeLines []string
-			for i < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[i]), "```") {
-				codeLines = append(codeLines, lines[i])
-				i++
-			}
-			if i < len(lines) {
-				i++
-			}
-			out.WriteString(`<pre style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;background:#f6f8fa;padding:12px;border-radius:6px;overflow-x:auto;margin:0 0 12px 0;"><code>`)
-			out.WriteString(html.EscapeString(strings.Join(codeLines, "\n")))
-			out.WriteString("</code></pre>\r\n")
-			continue
-		}
-
-		// Blockquote (bounded recursion).
-		if strings.HasPrefix(trimmed, ">") {
-			var qLines []string
-			for i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), ">") {
-				ql := strings.TrimSpace(lines[i])
-				ql = strings.TrimPrefix(ql, ">")
-				ql = strings.TrimPrefix(ql, " ")
-				qLines = append(qLines, ql)
-				i++
-			}
-			out.WriteString(`<blockquote style="margin:0 0 12px 0;padding:4px 12px;border-left:3px solid #d0d7de;color:#57606a;">`)
-			if depth < 5 {
-				out.WriteString(renderMarkdownBlocks(strings.Join(qLines, "\n"), depth+1))
-			} else {
-				out.WriteString(renderInlineMarkdown(strings.Join(qLines, "\n")))
-			}
-			out.WriteString("</blockquote>\r\n")
-			continue
-		}
-
-		// Heading (# .. ######).
-		if hm := reHeadingLine.FindStringSubmatch(line); hm != nil {
-			level := len(hm[1])
-			sizes := map[int]string{1: "22px", 2: "19px", 3: "16px", 4: "15px", 5: "14px", 6: "13px"}
-			fmt.Fprintf(&out, `<h%d style="font-size:%s;font-weight:600;margin:14px 0 8px 0;line-height:1.3;">%s</h%d>`+"\r\n",
-				level, sizes[level], renderInlineMarkdown(hm[2]), level)
-			i++
-			continue
-		}
-
-		// Horizontal rule.
-		if reHRLine.MatchString(line) {
-			out.WriteString(`<hr style="border:none;border-top:1px solid #d0d7de;margin:16px 0;">` + "\r\n")
-			i++
-			continue
-		}
-
-		// Pipe table.
-		if i+1 < len(lines) && strings.Contains(line, "|") && reTableSepLine.MatchString(lines[i+1]) {
-			headers := splitTableCells(line)
-			aligns := parseTableAlignments(lines[i+1], len(headers))
-			out.WriteString(`<table style="border-collapse:collapse;margin:0 0 12px 0;width:100%;"><thead><tr>`)
-			for cIdx, hCell := range headers {
-				fmt.Fprintf(&out, `<th style="border:1px solid #d0d7de;padding:6px 10px;background:#f6f8fa;font-weight:600;text-align:%s;">%s</th>`,
-					aligns[cIdx], renderInlineMarkdown(hCell))
-			}
-			out.WriteString(`</tr></thead><tbody>`)
-			i += 2
-			for i < len(lines) && strings.TrimSpace(lines[i]) != "" && strings.Contains(lines[i], "|") {
-				cells := splitTableCells(lines[i])
+	case *east.Table:
+		out.WriteString(`<table style="border-collapse:collapse;margin:0 0 12px 0;width:100%;">`)
+		var bodyStarted bool
+		for row := node.FirstChild(); row != nil; row = row.NextSibling() {
+			switch r := row.(type) {
+			case *east.TableHeader:
+				out.WriteString(`<thead><tr>`)
+				colIdx := 0
+				for cell := r.FirstChild(); cell != nil; cell = cell.NextSibling() {
+					align := tableAlignCSS(node.Alignments, colIdx)
+					fmt.Fprintf(out, `<th style="border:1px solid #d0d7de;padding:6px 10px;background:#f6f8fa;font-weight:600;text-align:%s;">`, align)
+					renderMDInlineChildren(out, cell, src)
+					out.WriteString(`</th>`)
+					colIdx++
+				}
+				out.WriteString(`</tr></thead>`)
+			case *east.TableRow:
+				if !bodyStarted {
+					out.WriteString(`<tbody>`)
+					bodyStarted = true
+				}
 				out.WriteString(`<tr>`)
-				for cIdx := range headers {
-					val := ""
-					if cIdx < len(cells) {
-						val = cells[cIdx]
-					}
-					fmt.Fprintf(&out, `<td style="border:1px solid #d0d7de;padding:6px 10px;text-align:%s;">%s</td>`,
-						aligns[cIdx], renderInlineMarkdown(val))
+				colIdx := 0
+				for cell := r.FirstChild(); cell != nil; cell = cell.NextSibling() {
+					align := tableAlignCSS(node.Alignments, colIdx)
+					fmt.Fprintf(out, `<td style="border:1px solid #d0d7de;padding:6px 10px;text-align:%s;">`, align)
+					renderMDInlineChildren(out, cell, src)
+					out.WriteString(`</td>`)
+					colIdx++
 				}
 				out.WriteString(`</tr>`)
-				i++
 			}
-			out.WriteString("</tbody></table>\r\n")
-			continue
 		}
+		if bodyStarted {
+			out.WriteString(`</tbody>`)
+		}
+		out.WriteString("</table>\r\n")
 
-		// Unordered / ordered list.
-		if reListLine.MatchString(line) {
-			out.WriteString(parseList())
-			out.WriteString("\r\n")
-			continue
+	case *ast.HTMLBlock:
+		// Escape raw HTML blocks inside Markdown mode to keep outgoing email safe.
+		lines := node.Lines()
+		var raw strings.Builder
+		for i := 0; i < lines.Len(); i++ {
+			seg := lines.At(i)
+			raw.Write(seg.Value(src))
 		}
-
-		// Standard paragraph.
-		var para []string
-		for i < len(lines) && !isBlockStart(i) {
-			para = append(para, lines[i])
-			i++
-		}
-		if len(para) > 0 {
-			var renderedLines []string
-			for _, pl := range para {
-				renderedLines = append(renderedLines, renderInlineMarkdown(pl))
-			}
+		if trimmed := strings.TrimSpace(raw.String()); trimmed != "" {
 			out.WriteString(`<p style="margin:0 0 12px 0;">`)
-			out.WriteString(strings.Join(renderedLines, "<br>\r\n"))
+			out.WriteString(html.EscapeString(trimmed))
 			out.WriteString("</p>\r\n")
 		}
+
+	default:
+		renderMDChildren(out, n, src, depth)
 	}
-	return strings.TrimSpace(out.String())
 }
 
-func splitTableCells(line string) []string {
-	s := strings.TrimSpace(line)
-	s = strings.TrimPrefix(s, "|")
-	s = strings.TrimSuffix(s, "|")
-	parts := strings.Split(s, "|")
-	for i := range parts {
-		parts[i] = strings.TrimSpace(parts[i])
+func tableAlignCSS(alignments []east.Alignment, idx int) string {
+	if idx >= 0 && idx < len(alignments) {
+		switch alignments[idx] {
+		case east.AlignRight:
+			return "right"
+		case east.AlignCenter:
+			return "center"
+		}
 	}
-	return parts
+	return "left"
 }
 
-func parseTableAlignments(sepLine string, count int) []string {
-	raw := splitTableCells(sepLine)
-	aligns := make([]string, count)
-	for i := 0; i < count; i++ {
-		aligns[i] = "left"
-		if i < len(raw) {
-			c := strings.TrimSpace(raw[i])
-			left := strings.HasPrefix(c, ":")
-			right := strings.HasSuffix(c, ":")
-			switch {
-			case left && right:
-				aligns[i] = "center"
-			case right:
-				aligns[i] = "right"
+func renderMDInlineChildren(out *strings.Builder, parent ast.Node, src []byte) {
+	for c := parent.FirstChild(); c != nil; c = c.NextSibling() {
+		renderMDInline(out, c, src)
+	}
+}
+
+func renderMDInline(out *strings.Builder, n ast.Node, src []byte) {
+	switch node := n.(type) {
+	case *ast.Text:
+		out.WriteString(html.EscapeString(string(node.Segment.Value(src))))
+		if node.HardLineBreak() || node.SoftLineBreak() {
+			out.WriteString("<br>\r\n")
+		}
+	case *ast.String:
+		out.WriteString(html.EscapeString(string(node.Value)))
+	case *ast.CodeSpan:
+		out.WriteString(`<code style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;background:#f6f8fa;padding:1px 5px;border-radius:4px;">`)
+		var code strings.Builder
+		for c := node.FirstChild(); c != nil; c = c.NextSibling() {
+			if t, ok := c.(*ast.Text); ok {
+				code.Write(t.Segment.Value(src))
+			} else if s, ok := c.(*ast.String); ok {
+				code.Write(s.Value)
 			}
 		}
-	}
-	return aligns
-}
-
-func renderInlineMarkdown(text string) string {
-	var stash []string
-	put := func(fragment string) string {
-		idx := len(stash)
-		stash = append(stash, fragment)
-		return fmt.Sprintf("\x01%d\x01", idx)
-	}
-
-	// 1. Stash inline code spans before escaping or emphasis.
-	s := reCodeSpan.ReplaceAllStringFunc(text, func(m string) string {
-		sub := reCodeSpan.FindStringSubmatch(m)
-		if len(sub) != 2 {
-			return m
+		out.WriteString(html.EscapeString(code.String()))
+		out.WriteString(`</code>`)
+	case *ast.Emphasis:
+		if node.Level == 2 {
+			out.WriteString(`<strong>`)
+			renderMDInlineChildren(out, node, src)
+			out.WriteString(`</strong>`)
+		} else {
+			out.WriteString(`<em>`)
+			renderMDInlineChildren(out, node, src)
+			out.WriteString(`</em>`)
 		}
-		return put(`<code style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#f3f4f6;padding:1px 4px;border-radius:4px;">` + html.EscapeString(sub[1]) + `</code>`)
-	})
-
-	// 2. Stash Markdown links [label](https://...|mailto:...).
-	s = reMdLink.ReplaceAllStringFunc(s, func(m string) string {
-		sub := reMdLink.FindStringSubmatch(m)
-		if len(sub) != 3 {
-			return m
+	case *east.Strikethrough:
+		out.WriteString(`<del>`)
+		renderMDInlineChildren(out, node, src)
+		out.WriteString(`</del>`)
+	case *east.TaskCheckBox:
+		if node.IsChecked {
+			out.WriteString(`&#9745; `)
+		} else {
+			out.WriteString(`&#9744; `)
 		}
-		labelHTML := applyInlineEmphasis(html.EscapeString(sub[1]))
-		href := html.EscapeString(sub[2])
-		return put(`<a href="` + href + `">` + labelHTML + `</a>`)
-	})
-
-	// 3. Escape remaining HTML and apply inline emphasis.
-	s = applyInlineEmphasis(html.EscapeString(s))
-
-	// 4. Restore stashed HTML fragments in reverse order.
-	for i := len(stash) - 1; i >= 0; i-- {
-		token := fmt.Sprintf("\x01%d\x01", i)
-		s = strings.ReplaceAll(s, token, stash[i])
+	case *ast.Link:
+		href := safeEmailHref(string(node.Destination))
+		if href != "" {
+			fmt.Fprintf(out, `<a href="%s">`, html.EscapeString(href))
+			renderMDInlineChildren(out, node, src)
+			out.WriteString(`</a>`)
+		} else {
+			renderMDInlineChildren(out, node, src)
+		}
+	case *ast.AutoLink:
+		raw := string(node.URL(src))
+		label := string(node.Label(src))
+		if node.AutoLinkType == ast.AutoLinkEmail && !strings.HasPrefix(strings.ToLower(raw), "mailto:") {
+			raw = "mailto:" + raw
+		}
+		if href := safeEmailHref(raw); href != "" {
+			fmt.Fprintf(out, `<a href="%s">%s</a>`, html.EscapeString(href), html.EscapeString(label))
+		} else {
+			out.WriteString(html.EscapeString(label))
+		}
+	case *ast.Image:
+		// Outgoing Markdown images stay text-safe (alt text only) unless authored in HTML mode.
+		renderMDInlineChildren(out, node, src)
+	case *ast.RawHTML:
+		var raw strings.Builder
+		segs := node.Segments
+		for i := 0; i < segs.Len(); i++ {
+			seg := segs.At(i)
+			raw.Write(seg.Value(src))
+		}
+		out.WriteString(html.EscapeString(raw.String()))
+	default:
+		renderMDInlineChildren(out, n, src)
 	}
-	return s
-}
-
-func applyInlineEmphasis(escaped string) string {
-	s := reBoldItalic.ReplaceAllString(escaped, `<strong><em>$1</em></strong>`)
-	s = reBoldStar.ReplaceAllString(s, `<strong>$1</strong>`)
-	s = reBoldUnder.ReplaceAllString(s, `$1<strong>$2</strong>`)
-	s = reStrike.ReplaceAllString(s, `<del>$1</del>`)
-	s = reItalicStar.ReplaceAllString(s, `$1<em>$2</em>`)
-	s = reItalicUnder.ReplaceAllString(s, `$1<em>$2</em>`)
-	return s
 }

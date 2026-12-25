@@ -15,6 +15,12 @@ function escapeHtml(value) {
 // display text: href targets and other attributes stay byte-exact.
 var SOFT_BREAK = "\u200b";
 
+function stripSoftBreaks(value) {
+    if (value === undefined || value === null)
+        return "";
+    return String(value).replace(/\u200b/g, "").replace(/\u2029/g, "\n");
+}
+
 function softenRuns(value) {
     return String(value).replace(/[^\s\u0001\u200b]{48,}/g, function (token) {
         // Stash markers (\x01N\x01) and existing soft breaks split runs, so
@@ -361,6 +367,8 @@ function format(text, options) {
         return /^\s*(?:>|```|#{1,6}\s|[-+*]\s|\d+[.)]\s|[-*_]{3,}\s*$)/.test(l)
             || (idx + 1 < lines.length && l.includes('|') && tableSeparator(lines[idx + 1]));
     };
+    let html = "";
+    let i = 0;
     const parseList = () => {
         const first = listMatch(lines[i]);
         if (!first) return "";
@@ -389,13 +397,20 @@ function format(text, options) {
                 }
                 itemParts.push(lines[i++].trim());
             }
-            out += '<li>' + render(itemParts.join(" ")) + nestedHtml + '</li>';
+            let rawItemText = itemParts.join(" ");
+            let taskPrefix = "";
+            if (!ordered) {
+                const task = rawItemText.match(/^\[([ xX])\]\s+(.*)$/);
+                if (task) {
+                    taskPrefix = (task[1].toLowerCase() === "x" ? "☑ " : "☐ ");
+                    rawItemText = task[2];
+                }
+            }
+            out += '<li>' + taskPrefix + render(rawItemText) + nestedHtml + '</li>';
         }
         out += '</' + tag + '>';
         return out;
     };
-    let html = "";
-    let i = 0;
     while (i < lines.length) {
         const line = lines[i];
         if (!line.trim()) { i++; continue; }
@@ -426,10 +441,12 @@ function format(text, options) {
                 : quoted.map(render).join('<br>')) + '</font></blockquote>';
             continue;
         }
-        const heading = line.match(/^\s*#{1,6}\s+(.*)$/);
+        const heading = line.match(/^\s*(#{1,6})\s+(.*)$/);
         if (heading) {
-            const inner = render(heading[1]);
-            html += '<p style="margin-top:12px; margin-bottom:6px"><b>'
+            const level = heading[1].length;
+            const inner = render(heading[2]);
+            const sizePct = level === 1 ? "132%" : (level === 2 ? "118%" : (level === 3 ? "108%" : "100%"));
+            html += '<p style="margin-top:12px; margin-bottom:6px; font-size:' + sizePct + '"><b>'
                 + (headingColor ? '<font color="' + headingColor + '">' : "")
                 + inner
                 + (headingColor ? '</font>' : "")

@@ -38,7 +38,94 @@ FloatingWindow {
         DankMailService.refreshStatus();
         DankMailService.refreshMCPStatus();
         DankMailService.refreshDefaultMailStatus();
+        DankMailService.refreshExternalTargets();
         visible = true;
+    }
+
+    function setAccountExternalApp(accountId, appId) {
+        const current = (s && s.externalAppByAccount) ? Object.assign({}, s.externalAppByAccount) : {};
+        if (!appId || appId === "default")
+            delete current[accountId];
+        else
+            current[accountId] = appId;
+        DankMailService.updateSettings({
+            "externalAppByAccount": current
+        }, null);
+    }
+
+    function setAccountBrowserProfile(accountId, profileId) {
+        const current = (s && s.browserProfileByAccount) ? Object.assign({}, s.browserProfileByAccount) : {};
+        if (!profileId || profileId === "auto")
+            delete current[accountId];
+        else
+            current[accountId] = profileId;
+        DankMailService.updateSettings({
+            "browserProfileByAccount": current
+        }, null);
+    }
+
+    function openAccountExternalAppMenu(anchorItem, accountId) {
+        const apps = (DankMailService.externalTargets && DankMailService.externalTargets.apps) ? DankMailService.externalTargets.apps : [];
+        const override = (s && s.externalAppByAccount && s.externalAppByAccount[accountId]) ? s.externalAppByAccount[accountId] : "";
+        const globalName = DankMailService.externalAppName((s && s.externalApp) ? s.externalApp : "browser");
+        const items = [
+            {
+                "label": I18n.tr("Default (%1)", "external open").arg(globalName),
+                "icon": "tune",
+                "checked": override === "",
+                "action": () => modal.setAccountExternalApp(accountId, "default")
+            },
+            { "separator": true }
+        ];
+        for (let i = 0; i < apps.length; i++) {
+            const app = apps[i];
+            items.push({
+                "label": app.id === "browser" ? I18n.tr("Browser", "external open") : app.name,
+                "icon": app.id === "browser" ? "public" : "mail",
+                "checked": override === app.id,
+                "action": () => modal.setAccountExternalApp(accountId, app.id)
+            });
+        }
+        settingsMenu.openBelow(anchorItem, items, true);
+    }
+
+    function openAccountProfileMenu(anchorItem, accountId) {
+        const info = DankMailService.externalAccountInfo(accountId);
+        const profiles = (DankMailService.externalTargets && DankMailService.externalTargets.profiles) ? DankMailService.externalTargets.profiles : [];
+        const override = (s && s.browserProfileByAccount && s.browserProfileByAccount[accountId]) ? s.browserProfileByAccount[accountId] : "";
+        const matched = info ? info.matchedProfile : null;
+        const autoSub = matched
+            ? `${matched.browserName} · ${matched.profileName}`
+            : I18n.tr("System browser", "external open");
+        const items = [
+            {
+                "label": I18n.tr("Auto-match by email", "external open"),
+                "sublabel": autoSub,
+                "icon": "auto_awesome",
+                "checked": override === "",
+                "action": () => modal.setAccountBrowserProfile(accountId, "auto")
+            },
+            {
+                "label": I18n.tr("System default browser", "external open"),
+                "icon": "open_in_browser",
+                "checked": override === "system",
+                "action": () => modal.setAccountBrowserProfile(accountId, "system")
+            }
+        ];
+        if (profiles.length > 0) {
+            items.push({ "separator": true });
+            for (let i = 0; i < profiles.length; i++) {
+                const p = profiles[i];
+                items.push({
+                    "label": `${p.browserName} · ${p.profileName}`,
+                    "sublabel": p.email || p.profileDir,
+                    "icon": "account_circle",
+                    "checked": override === p.id,
+                    "action": () => modal.setAccountBrowserProfile(accountId, p.id)
+                });
+            }
+        }
+        settingsMenu.openBelow(anchorItem, items, true);
     }
 
     function showMCP() {
@@ -101,7 +188,10 @@ FloatingWindow {
             }
 
             DankActionButton {
+                id: closeSettingsBtn
                 iconName: "close"
+                onEntered: settingsTooltip.show(closeSettingsBtn, I18n.tr("Close", "settings title"), "bottom")
+                onExited: settingsTooltip.hide(closeSettingsBtn)
                 onClicked: modal.visible = false
             }
         }
@@ -505,6 +595,76 @@ FloatingWindow {
                     color: Theme.outlineLight
                 }
 
+                // ---- open emails externally ---------------------------
+                StyledText {
+                    text: I18n.tr("Open emails externally", "settings section")
+                    font.pixelSize: Theme.fontSizeMedium
+                    font.weight: Font.DemiBold
+                    color: Theme.primary
+                }
+
+                StyledText {
+                    Layout.fillWidth: true
+                    text: I18n.tr("Choose where emails open when you click Open externally. Browser profiles match each account automatically by email, and you can override per account below.", "settings")
+                    font.pixelSize: Theme.fontSizeSmall
+                    color: Theme.surfaceTextMedium
+                    wrapMode: Text.WordWrap
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Theme.spacingS
+
+                    Repeater {
+                        model: (DankMailService.externalTargets && DankMailService.externalTargets.apps && DankMailService.externalTargets.apps.length > 0)
+                            ? DankMailService.externalTargets.apps
+                            : [{ "id": "browser", "name": "Browser", "kind": "browser", "method": "web" }]
+
+                        delegate: StyledRect {
+                            id: extAppChip
+                            required property var modelData
+                            readonly property bool active: ((modal.s && modal.s.externalApp) ? modal.s.externalApp : "browser") === modelData.id
+
+                            width: extAppRow.implicitWidth + Theme.spacingL
+                            height: 32
+                            radius: 16
+                            color: active ? Theme.primaryContainer : Theme.surfaceContainerHigh
+
+                            RowLayout {
+                                id: extAppRow
+                                anchors.centerIn: parent
+                                spacing: Theme.spacingXS
+
+                                DankIcon {
+                                    name: extAppChip.modelData.id === "browser" ? "public" : "mail"
+                                    size: 15
+                                    color: extAppChip.active ? Theme.onPrimaryContainer : Theme.surfaceTextMedium
+                                }
+
+                                StyledText {
+                                    text: extAppChip.modelData.id === "browser" ? I18n.tr("Browser", "external open") : extAppChip.modelData.name
+                                    font.pixelSize: Theme.fontSizeSmall
+                                    color: extAppChip.active ? Theme.onPrimaryContainer : Theme.surfaceTextMedium
+                                }
+                            }
+
+                            StateLayer {
+                                stateColor: Theme.primary
+                                cornerRadius: 16
+                                onClicked: DankMailService.updateSettings({
+                                    "externalApp": extAppChip.modelData.id
+                                }, null)
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    color: Theme.outlineLight
+                }
+
                 // ---- default mail app ---------------------------------
                 ColumnLayout {
                     id: defaultMailCol
@@ -621,7 +781,10 @@ FloatingWindow {
                     }
 
                     DankActionButton {
+                        id: addAccountSettingsBtn
                         iconName: "person_add"
+                        onEntered: settingsTooltip.show(addAccountSettingsBtn, I18n.tr("Add account", "header"), "top")
+                        onExited: settingsTooltip.hide(addAccountSettingsBtn)
                         onClicked: {
                             modal.visible = false;
                             modal.addAccountRequested();
@@ -645,92 +808,269 @@ FloatingWindow {
                         required property var modelData
                         property bool reauthPending: false
                         property bool resyncPending: false
+                        property bool confirmRemove: false
                         Layout.fillWidth: true
-                        implicitHeight: accountContent.implicitHeight + Theme.spacingM * 2
+                        implicitHeight: accountOuterCol.implicitHeight + Theme.spacingM * 2
                         color: Theme.surfaceContainer
 
-                        RowLayout {
-                            id: accountContent
+                        ColumnLayout {
+                            id: accountOuterCol
                             anchors.fill: parent
                             anchors.margins: Theme.spacingM
-                            spacing: Theme.spacingM
+                            spacing: Theme.spacingS
 
-                            Rectangle {
-                                width: 10
-                                height: 10
-                                radius: 5
-                                color: DankMailService.accountColor(acctRow.modelData.id)
-                            }
-
-                            ColumnLayout {
+                            RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 0
+                                spacing: Theme.spacingM
 
-                                StyledText {
-                                    Layout.fillWidth: true
-                                    text: acctRow.modelData.email
-                                    elide: Text.ElideMiddle
-                                    font.pixelSize: Theme.fontSizeSmall
-                                    font.weight: Font.DemiBold
+                                Rectangle {
+                                    width: 10
+                                    height: 10
+                                    radius: 5
+                                    color: DankMailService.accountColor(acctRow.modelData.id)
                                 }
 
-                                StyledText {
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    wrapMode: Text.WordWrap
-                                    text: (acctRow.modelData.type === "gmail" ? I18n.tr("Google (Client 1)", "account status") : acctRow.modelData.type === "microsoft" ? "Microsoft" : "IMAP") + " · " + (acctRow.modelData.needsReauth ? I18n.tr("Sign in required", "account status") : acctRow.modelData.lastError ? I18n.tr("Sync paused", "account status") : I18n.tr("Connected", "account status")) + (acctRow.modelData.unread > 0 ? " · " + acctRow.modelData.unread + " " + I18n.tr("unread", "tray tooltip") : "")
-                                    font.pixelSize: Theme.fontSizeSmall
-                                    color: acctRow.modelData.status === "active" ? Theme.surfaceTextMedium : Theme.warning
-                                }
-                                StyledText {
-                                    Layout.fillWidth: true
-                                    visible: !!acctRow.modelData.lastSyncAt
-                                    text: I18n.tr("Last completed sync: %1", "account status").arg(acctRow.modelData.lastSyncAt ? Qt.formatDateTime(new Date(acctRow.modelData.lastSyncAt), "d MMM HH:mm") : "")
-                                    font.pixelSize: Theme.fontSizeSmall
-                                    color: Theme.surfaceTextMedium
-                                    wrapMode: Text.WordWrap
+                                    spacing: 0
+
+                                    StyledText {
+                                        Layout.fillWidth: true
+                                        text: acctRow.modelData.email
+                                        elide: Text.ElideMiddle
+                                        font.pixelSize: Theme.fontSizeSmall
+                                        font.weight: Font.DemiBold
+                                    }
+
+                                    StyledText {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.WordWrap
+                                        text: (acctRow.modelData.type === "gmail" ? I18n.tr("Google (Client 1)", "account status") : acctRow.modelData.type === "microsoft" ? "Microsoft" : "IMAP") + " · " + (acctRow.modelData.needsReauth ? I18n.tr("Sign in required", "account status") : acctRow.modelData.lastError ? I18n.tr("Sync paused", "account status") : I18n.tr("Connected", "account status")) + (acctRow.modelData.unread > 0 ? " · " + acctRow.modelData.unread + " " + I18n.tr("unread", "tray tooltip") : "")
+                                        font.pixelSize: Theme.fontSizeSmall
+                                        color: acctRow.modelData.status === "active" ? Theme.surfaceTextMedium : Theme.warning
+                                    }
+                                    StyledText {
+                                        Layout.fillWidth: true
+                                        visible: !!acctRow.modelData.lastSyncAt
+                                        text: I18n.tr("Last completed sync: %1", "account status").arg(acctRow.modelData.lastSyncAt ? Qt.formatDateTime(new Date(acctRow.modelData.lastSyncAt), "d MMM HH:mm") : "")
+                                        font.pixelSize: Theme.fontSizeSmall
+                                        color: Theme.surfaceTextMedium
+                                        wrapMode: Text.WordWrap
+                                    }
+
+                                    StyledText {
+                                        Layout.fillWidth: true
+                                        visible: !!acctRow.modelData.lastError
+                                        text: acctRow.modelData.syncNotice || acctRow.modelData.authError || acctRow.modelData.lastError || ""
+                                        font.pixelSize: Theme.fontSizeSmall
+                                        color: Theme.warning
+                                        wrapMode: Text.WrapAnywhere
+                                    }
                                 }
 
-                                StyledText {
-                                    Layout.fillWidth: true
-                                    visible: !!acctRow.modelData.lastError
-                                    text: acctRow.modelData.syncNotice || acctRow.modelData.authError || acctRow.modelData.lastError || ""
-                                    font.pixelSize: Theme.fontSizeSmall
-                                    color: Theme.warning
-                                    wrapMode: Text.WrapAnywhere
+                                // Full resync: re-fetches message bodies and attachments metadata.
+                                DankActionButton {
+                                    id: resyncBtn
+                                    enabled: !acctRow.resyncPending
+                                    iconName: acctRow.resyncPending ? "hourglass_top" : "sync"
+                                    iconColor: acctRow.resyncPending ? Theme.primary : Theme.surfaceTextMedium
+                                    onEntered: settingsTooltip.show(resyncBtn, I18n.tr("Full resync account", "account status"), "top")
+                                    onExited: settingsTooltip.hide(resyncBtn)
+                                    onClicked: {
+                                        acctRow.resyncPending = true;
+                                        DankMailService.resyncAccount(acctRow.modelData.id, () => {
+                                            acctRow.resyncPending = false;
+                                        });
+                                    }
+                                }
+
+                                // Re-run the OAuth consent with the stored client (Gmail & Microsoft).
+                                DankActionButton {
+                                    id: reauthBtn
+                                    visible: acctRow.modelData.type === "gmail" || acctRow.modelData.type === "microsoft" || acctRow.modelData.needsReauth
+                                    enabled: !acctRow.reauthPending
+                                    iconName: acctRow.reauthPending ? "hourglass_top" : "key"
+                                    iconColor: (acctRow.modelData.status === "auth_error" || acctRow.modelData.needsReauth) ? Theme.warning : Theme.surfaceTextMedium
+                                    onEntered: settingsTooltip.show(reauthBtn, I18n.tr("Re-authenticate account", "account status"), "top")
+                                    onExited: settingsTooltip.hide(reauthBtn)
+                                    onClicked: {
+                                        acctRow.reauthPending = true;
+                                        DankMailService.reauthAccount(acctRow.modelData.id, err => {
+                                            acctRow.reauthPending = false;
+                                        });
+                                    }
+                                }
+
+                                DankActionButton {
+                                    id: removeAcctBtn
+                                    visible: !acctRow.confirmRemove
+                                    iconName: "delete"
+                                    iconColor: Theme.error
+                                    onEntered: settingsTooltip.show(removeAcctBtn, I18n.tr("Remove account", "account status"), "top")
+                                    onExited: settingsTooltip.hide(removeAcctBtn)
+                                    onClicked: acctRow.confirmRemove = true
+                                }
+
+                                RowLayout {
+                                    visible: acctRow.confirmRemove
+                                    spacing: Theme.spacingXS
+
+                                    StyledRect {
+                                        implicitWidth: confirmRmLbl.implicitWidth + Theme.spacingM * 2
+                                        implicitHeight: 26
+                                        radius: 13
+                                        color: Theme.error
+
+                                        StyledText {
+                                            id: confirmRmLbl
+                                            anchors.centerIn: parent
+                                            text: I18n.tr("Remove", "account status")
+                                            font.pixelSize: Theme.fontSizeSmall - 1
+                                            font.weight: Font.DemiBold
+                                            color: Theme.surface
+                                        }
+
+                                        StateLayer {
+                                            stateColor: Theme.surface
+                                            cornerRadius: 13
+                                            onClicked: {
+                                                acctRow.confirmRemove = false;
+                                                DankMailService.removeAccount(acctRow.modelData.id);
+                                            }
+                                        }
+                                    }
+
+                                    StyledRect {
+                                        implicitWidth: cancelRmLbl.implicitWidth + Theme.spacingM * 2
+                                        implicitHeight: 26
+                                        radius: 13
+                                        color: Theme.surfaceContainerHigh
+
+                                        StyledText {
+                                            id: cancelRmLbl
+                                            anchors.centerIn: parent
+                                            text: I18n.tr("Cancel", "compose")
+                                            font.pixelSize: Theme.fontSizeSmall - 1
+                                            color: Theme.surfaceText
+                                        }
+
+                                        StateLayer {
+                                            stateColor: Theme.primary
+                                            cornerRadius: 13
+                                            onClicked: acctRow.confirmRemove = false
+                                        }
+                                    }
                                 }
                             }
 
-                            // Full resync: re-fetches message bodies and attachments metadata.
-                            DankActionButton {
-                                enabled: !acctRow.resyncPending
-                                iconName: acctRow.resyncPending ? "hourglass_top" : "sync"
-                                iconColor: acctRow.resyncPending ? Theme.primary : Theme.surfaceTextMedium
-                                onClicked: {
-                                    acctRow.resyncPending = true;
-                                    DankMailService.resyncAccount(acctRow.modelData.id, () => {
-                                        acctRow.resyncPending = false;
-                                    });
-                                }
-                            }
+                            // Per-account external app & browser profile overrides.
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 22
+                                spacing: Theme.spacingS
 
-                            // Re-run the OAuth consent with the stored client (Gmail & Microsoft).
-                            DankActionButton {
-                                visible: acctRow.modelData.type === "gmail" || acctRow.modelData.type === "microsoft" || acctRow.modelData.needsReauth
-                                enabled: !acctRow.reauthPending
-                                iconName: acctRow.reauthPending ? "hourglass_top" : "key"
-                                iconColor: (acctRow.modelData.status === "auth_error" || acctRow.modelData.needsReauth) ? Theme.warning : Theme.surfaceTextMedium
-                                onClicked: {
-                                    acctRow.reauthPending = true;
-                                    DankMailService.reauthAccount(acctRow.modelData.id, err => {
-                                        acctRow.reauthPending = false;
-                                    });
-                                }
-                            }
+                                StyledRect {
+                                    id: acctAppBtn
+                                    implicitWidth: acctAppRow.implicitWidth + Theme.spacingM * 2
+                                    implicitHeight: 26
+                                    radius: 13
+                                    color: Theme.surfaceContainerHigh
 
-                            DankActionButton {
-                                iconName: "delete"
-                                iconColor: Theme.error
-                                onClicked: DankMailService.removeAccount(acctRow.modelData.id)
+                                    RowLayout {
+                                        id: acctAppRow
+                                        anchors.centerIn: parent
+                                        spacing: Theme.spacingXS
+
+                                        DankIcon {
+                                            name: "open_in_new"
+                                            size: 13
+                                            color: Theme.surfaceTextMedium
+                                        }
+
+                                        StyledText {
+                                            readonly property string ov: (modal.s && modal.s.externalAppByAccount && modal.s.externalAppByAccount[acctRow.modelData.id]) ? modal.s.externalAppByAccount[acctRow.modelData.id] : ""
+                                            text: ov !== ""
+                                                ? I18n.tr("Open in: %1", "external open").arg(DankMailService.externalAppName(ov))
+                                                : I18n.tr("Open in: Default", "external open")
+                                            font.pixelSize: Theme.fontSizeSmall - 1
+                                            color: ov !== "" ? Theme.primary : Theme.surfaceTextMedium
+                                        }
+
+                                        DankIcon {
+                                            name: "arrow_drop_down"
+                                            size: 15
+                                            color: Theme.surfaceTextMedium
+                                        }
+                                    }
+
+                                    StateLayer {
+                                        stateColor: Theme.primary
+                                        cornerRadius: 13
+                                        onClicked: modal.openAccountExternalAppMenu(acctAppBtn, acctRow.modelData.id)
+                                    }
+                                }
+
+                                StyledRect {
+                                    id: acctProfBtn
+                                    visible: acctRow.modelData.type !== "imap"
+                                    implicitWidth: Math.min(260, acctProfRow.implicitWidth + Theme.spacingM * 2)
+                                    implicitHeight: 26
+                                    radius: 13
+                                    color: Theme.surfaceContainerHigh
+
+                                    RowLayout {
+                                        id: acctProfRow
+                                        anchors.fill: parent
+                                        anchors.leftMargin: Theme.spacingS
+                                        anchors.rightMargin: Theme.spacingXS
+                                        spacing: Theme.spacingXS
+
+                                        DankIcon {
+                                            name: "account_circle"
+                                            size: 13
+                                            color: Theme.surfaceTextMedium
+                                        }
+
+                                        StyledText {
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideMiddle
+                                            readonly property string ov: (modal.s && modal.s.browserProfileByAccount && modal.s.browserProfileByAccount[acctRow.modelData.id]) ? modal.s.browserProfileByAccount[acctRow.modelData.id] : ""
+                                            readonly property var info: DankMailService.externalAccountInfo(acctRow.modelData.id)
+                                            text: {
+                                                if (ov === "system")
+                                                    return I18n.tr("Profile: System", "external open");
+                                                if (ov !== "") {
+                                                    const profs = (DankMailService.externalTargets && DankMailService.externalTargets.profiles) ? DankMailService.externalTargets.profiles : [];
+                                                    for (let i = 0; i < profs.length; i++) {
+                                                        if (profs[i].id === ov)
+                                                            return I18n.tr("Profile: %1", "external open").arg(profs[i].profileName);
+                                                    }
+                                                }
+                                                if (info && info.matchedProfile)
+                                                    return I18n.tr("Profile: Auto (%1)", "external open").arg(info.matchedProfile.profileName);
+                                                return I18n.tr("Profile: Auto", "external open");
+                                            }
+                                            font.pixelSize: Theme.fontSizeSmall - 1
+                                            color: ov !== "" ? Theme.primary : Theme.surfaceTextMedium
+                                        }
+
+                                        DankIcon {
+                                            name: "arrow_drop_down"
+                                            size: 15
+                                            color: Theme.surfaceTextMedium
+                                        }
+                                    }
+
+                                    StateLayer {
+                                        stateColor: Theme.primary
+                                        cornerRadius: 13
+                                        onClicked: modal.openAccountProfileMenu(acctProfBtn, acctRow.modelData.id)
+                                    }
+                                }
+
+                                Item {
+                                    Layout.fillWidth: true
+                                }
                             }
                         }
                     }
@@ -762,5 +1102,13 @@ FloatingWindow {
             Layout.fillHeight: true
             visible: modal.currentTab === 2
         }
+    }
+
+    DankContextMenu {
+        id: settingsMenu
+    }
+
+    DankTooltip {
+        id: settingsTooltip
     }
 }

@@ -6,17 +6,20 @@ import qs.Services
 import qs.Widgets
 import "../Common/AttachInput.js" as AttachInput
 import "../Common/BodyFormatter.js" as BodyFormatter
+import "../Common/Recipients.js" as Recipients
 
 // Full composer and draft editor: sender-account selector, To/Cc/Bcc with
-// contact autocomplete, Subject, formatting + link insertion toolbar,
-// live preview toggle, file attachments, draft saving/editing, and send.
+// keyboard-navigable contact autocomplete, Subject, formatting + link
+// insertion toolbar (Markdown & HTML), segmented format selector with
+// assisted conversion, Edit/Split/Preview views, syntax highlighting,
+// file attachments, draft saving/editing, and threaded reply sending.
 FloatingWindow {
     id: modal
 
     title: draftId !== "" ? I18n.tr("Edit draft", "compose") : I18n.tr("New message", "compose")
-    implicitWidth: 720
+    implicitWidth: 740
     implicitHeight: 680
-    minimumSize: Qt.size(580, 520)
+    minimumSize: Qt.size(600, 520)
     color: Theme.surface
     visible: false
 
@@ -32,14 +35,22 @@ FloatingWindow {
     property bool showCcBcc: false
     property string activeRecipientField: "to"
     property var suggestions: []
+    property int suggestionIndex: -1
     property var attachments: []
-    property string formatMode: "markdown"
-    property bool previewMode: false
+    property string formatMode: "markdown" // "markdown" | "html" | "plain"
+    property string viewMode: "edit" // "edit" | "split" | "preview"
     property bool showLinkBar: false
+    property bool confirmDiscard: false
     property bool sending: false
     property bool savingDraft: false
     property string error: ""
     property string statusNotice: ""
+
+    // Assisted format conversion undo state.
+    property bool conversionBannerVisible: false
+    property string conversionFrom: ""
+    property string conversionTo: ""
+    property string conversionPrevText: ""
 
     // Autosave: edits mark the message dirty; it is saved as a draft 3 s
     // after typing stops, and when the window closes or is reused for
@@ -49,6 +60,9 @@ FloatingWindow {
     property bool _loading: false
     property bool _discarded: false
     property int _session: 0
+
+    readonly property bool isReplyContext: threadId > 0 || providerThreadId !== "" || inReplyTo !== ""
+    readonly property string activeViewMode: formatMode === "plain" ? "edit" : viewMode
 
     function markDirty() {
         if (_loading || !visible || sending)
@@ -61,14 +75,11 @@ FloatingWindow {
         return recipients.length > 0 || ccRecipients.length > 0 || bccRecipients.length > 0 || subjectField.text.trim() !== "" || bodyInput.text.trim() !== "" || attachments.length > 0;
     }
 
-    // Saves pending edits before the fields are reset or the window hides.
     function flushAutosave() {
         autosaveTimer.stop();
         if (!dirty || sending || _discarded)
             return;
         if (savingDraft) {
-            // Hand the latest edits to the running save's reply, which
-            // re-saves them with the draft id it gets back.
             if (hasContent()) {
                 const next = Object.assign({}, _exitParams);
                 next[_session] = draftParams();
@@ -94,12 +105,22 @@ FloatingWindow {
     onVisibleChanged: {
         if (!visible)
             flushAutosave();
+        else
+            SyntaxService.ensureProbed();
     }
     onRecipientsChanged: markDirty()
     onCcRecipientsChanged: markDirty()
     onBccRecipientsChanged: markDirty()
     onAttachmentsChanged: markDirty()
-    onFormatModeChanged: markDirty()
+    onFormatModeChanged: {
+        markDirty();
+        if (formatMode === "plain")
+            viewMode = "edit";
+    }
+    onViewModeChanged: {
+        if (viewMode === "split" && width < 920)
+            implicitWidth = 960;
+    }
     onAccountIdChanged: markDirty()
 
     Connections {
@@ -122,6 +143,11 @@ FloatingWindow {
         _session++;
         dirty = false;
         _discarded = false;
+        confirmDiscard = false;
+        conversionBannerVisible = false;
+        conversionFrom = "";
+        conversionTo = "";
+        conversionPrevText = "";
         draftId = "";
         providerMessageId = "";
         threadId = 0;
@@ -134,9 +160,10 @@ FloatingWindow {
         showCcBcc = false;
         activeRecipientField = "to";
         suggestions = [];
+        suggestionIndex = -1;
         attachments = [];
         formatMode = "markdown";
-        previewMode = false;
+        viewMode = "edit";
         showLinkBar = false;
         sending = false;
         savingDraft = false;
@@ -164,7 +191,7 @@ FloatingWindow {
         const list = Array.isArray(items) ? items : [];
         for (let i = 0; i < list.length; i++) {
             const email = normalizeAddressToken(list[i]);
-            if (!email)
+            if (!email || !Recipients.isValidEmail(email))
                 continue;
             const key = email.toLowerCase();
             if (seen[key])
@@ -179,10 +206,30 @@ FloatingWindow {
         resetFields();
         _loading = true;
         if (p) {
+            if (p.accountId && String(p.accountId) !== "")
+                accountId = String(p.accountId);
+            if (p.threadId && Number(p.threadId) > 0)
+                threadId = Number(p.threadId);
+            if (p.providerThreadId)
+                providerThreadId = String(p.providerThreadId);
+            if (p.inReplyTo)
+                inReplyTo = String(p.inReplyTo);
             recipients = _uniqueNormalized(p.to);
             ccRecipients = _uniqueNormalized(p.cc);
             bccRecipients = _uniqueNormalized(p.bcc);
             showCcBcc = ccRecipients.length > 0 || bccRecipients.length > 0;
+            if (Array.isArray(p.attachments) && p.attachments.length > 0) {
+                attachments = p.attachments.map(a => ({
+                    "messageId": a.messageId || "",
+                    "attachmentId": a.attachmentId || "",
+                    "filename": a.filename || "",
+                    "mimeType": a.mimeType || "",
+                    "size": a.size || 0,
+                    "path": a.path || ""
+                }));
+            }
+            if (p.format === "html" || p.format === "plain" || p.format === "markdown")
+                formatMode = p.format;
             if (p.subject !== undefined && p.subject !== null)
                 subjectField.text = String(p.subject);
             if (p.body !== undefined && p.body !== null)
@@ -239,30 +286,35 @@ FloatingWindow {
 
     function normalizeAddressToken(raw) {
         const parsed = DankMailService.parseAddress(raw);
-        return parsed.email !== "" ? parsed.email : String(raw || "").trim();
+        return parsed.email !== "" ? parsed.email : Recipients.extractEmail(raw);
     }
 
     function addRecipientTo(field, rawText) {
-        const parts = String(rawText || "").split(/[;,]+/);
+        const parsed = Recipients.parseRecipientList(rawText);
         let list = field === "cc" ? ccRecipients.slice() : field === "bcc" ? bccRecipients.slice() : recipients.slice();
-        for (let i = 0; i < parts.length; i++) {
-            const email = normalizeAddressToken(parts[i]);
-            if (email === "" || email.indexOf("@") === -1)
-                continue;
-            if (list.indexOf(email) === -1)
+        for (let i = 0; i < parsed.valid.length; i++) {
+            const email = parsed.valid[i];
+            if (!list.some(r => r.toLowerCase() === email.toLowerCase()))
                 list.push(email);
         }
+        const remaining = parsed.invalid.join(", ");
         if (field === "cc") {
             ccRecipients = list;
-            ccInput.text = "";
+            ccInput.text = remaining;
         } else if (field === "bcc") {
             bccRecipients = list;
-            bccInput.text = "";
+            bccInput.text = remaining;
         } else {
             recipients = list;
-            toInput.text = "";
+            toInput.text = remaining;
         }
+        if (parsed.invalid.length > 0)
+            error = I18n.tr("Invalid recipient address: %1", "compose").arg(parsed.invalid[0]);
+        else if (error.startsWith(I18n.tr("Invalid recipient address: %1", "compose").split("%1")[0]))
+            error = "";
         suggestions = [];
+        suggestionIndex = -1;
+        return parsed.invalid.length === 0;
     }
 
     function addRecipient(email) {
@@ -278,13 +330,54 @@ FloatingWindow {
             recipients = recipients.filter(r => r !== email);
     }
 
+    function handleRecipientKey(field, fieldItem, event) {
+        if (suggestions.length > 0) {
+            if (event.key === Qt.Key_Down) {
+                suggestionIndex = (suggestionIndex + 1) % suggestions.length;
+                event.accepted = true;
+                return;
+            }
+            if (event.key === Qt.Key_Up) {
+                suggestionIndex = suggestionIndex <= 0 ? (suggestions.length - 1) : (suggestionIndex - 1);
+                event.accepted = true;
+                return;
+            }
+            if (event.key === Qt.Key_Escape) {
+                suggestions = [];
+                suggestionIndex = -1;
+                event.accepted = true;
+                return;
+            }
+            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Tab) && suggestionIndex >= 0 && suggestionIndex < suggestions.length) {
+                addRecipientTo(field, suggestions[suggestionIndex].email);
+                event.accepted = true;
+                return;
+            }
+        }
+        if (event.key === Qt.Key_Backspace && fieldItem.text === "") {
+            const list = field === "cc" ? ccRecipients : field === "bcc" ? bccRecipients : recipients;
+            if (list.length > 0) {
+                const next = list.slice(0, list.length - 1);
+                if (field === "cc")
+                    ccRecipients = next;
+                else if (field === "bcc")
+                    bccRecipients = next;
+                else
+                    recipients = next;
+                event.accepted = true;
+            }
+        }
+    }
+
     function flushTypedRecipients() {
+        let ok = true;
         if (toInput.text.trim() !== "")
-            addRecipientTo("to", toInput.text);
+            ok = addRecipientTo("to", toInput.text) && ok;
         if (ccInput.text.trim() !== "")
-            addRecipientTo("cc", ccInput.text);
+            ok = addRecipientTo("cc", ccInput.text) && ok;
         if (bccInput.text.trim() !== "")
-            addRecipientTo("bcc", bccInput.text);
+            ok = addRecipientTo("bcc", bccInput.text) && ok;
+        return ok;
     }
 
     function addAttachmentFiles(fileUrls) {
@@ -318,8 +411,6 @@ FloatingWindow {
         DankMailService.pickFiles(I18n.tr("Attach files", "compose"), true, paths => modal.addAttachmentFiles(paths), () => filePicker.open());
     }
 
-    // Ctrl+V: copied files or a screenshot become attachments; ordinary text
-    // pastes as usual (also when the clipboard turns out to hold nothing).
     function pasteIntoBody(event) {
         if (!AttachInput.pasteWantsAttach(Quickshell.clipboardText))
             return;
@@ -352,24 +443,56 @@ FloatingWindow {
         return (bytes / (1024 * 1024)).toFixed(1) + " MB";
     }
 
-    function wrapSelection(prefix, suffix, placeholder) {
-        const start = bodyInput.selectionStart;
-        const end = bodyInput.selectionEnd;
-        const full = bodyInput.text;
-        const selected = start !== end ? full.substring(start, end) : placeholder;
-        const replacement = prefix + selected + suffix;
-        bodyInput.text = full.substring(0, start) + replacement + full.substring(end);
-        bodyInput.cursorPosition = start + replacement.length;
+    // Undo-safe range replacement: uses TextEdit.remove + insert instead of
+    // reassigning .text so Ctrl+Z / Ctrl+Shift+Z work across formatting edits.
+    function replaceRange(start, end, replacement, selectStartOffset, selectEndOffset) {
+        if (end > start)
+            bodyInput.remove(start, end);
+        bodyInput.insert(start, replacement);
+        if (selectStartOffset !== undefined && selectEndOffset !== undefined)
+            bodyInput.select(start + selectStartOffset, start + selectEndOffset);
+        else
+            bodyInput.cursorPosition = start + replacement.length;
         bodyInput.forceActiveFocus();
     }
 
-    function insertLinePrefix(prefix) {
-        const pos = bodyInput.cursorPosition;
+    function wrapSelection(prefix, suffix, placeholder) {
+        const start = bodyInput.selectionStart;
+        const end = bodyInput.selectionEnd;
+        const hasSel = start !== end;
+        const selected = hasSel ? bodyInput.text.substring(start, end) : placeholder;
+        const replacement = prefix + selected + suffix;
+        if (hasSel)
+            replaceRange(start, end, replacement);
+        else
+            replaceRange(start, end, replacement, prefix.length, prefix.length + selected.length);
+    }
+
+    function insertLinePrefix(prefix, numbered) {
+        const start = bodyInput.selectionStart;
+        const end = bodyInput.selectionEnd;
         const full = bodyInput.text;
-        const lineStart = full.lastIndexOf("\n", Math.max(0, pos - 1)) + 1;
-        bodyInput.text = full.substring(0, lineStart) + prefix + full.substring(lineStart);
-        bodyInput.cursorPosition = pos + prefix.length;
-        bodyInput.forceActiveFocus();
+        const blockStart = full.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+        let blockEnd = full.indexOf("\n", Math.max(start, end));
+        if (blockEnd === -1)
+            blockEnd = full.length;
+        const lines = full.substring(blockStart, blockEnd).split("\n");
+        const nextLines = [];
+        for (let i = 0; i < lines.length; i++) {
+            const p = numbered ? `${i + 1}. ` : prefix;
+            nextLines.push(p + lines[i]);
+        }
+        replaceRange(blockStart, blockEnd, nextLines.join("\n"));
+    }
+
+    function insertHtmlList(ordered) {
+        const start = bodyInput.selectionStart;
+        const end = bodyInput.selectionEnd;
+        const tag = ordered ? "ol" : "ul";
+        const selected = start !== end ? bodyInput.text.substring(start, end) : I18n.tr("Item", "compose");
+        const items = selected.split("\n").map(l => `  <li>${l.trim()}</li>`).join("\n");
+        const lead = (start > 0 && bodyInput.text[start - 1] !== "\n") ? "\n" : "";
+        replaceRange(start, end, `${lead}<${tag}>\n${items}\n</${tag}>\n`);
     }
 
     function cycleHeading() {
@@ -389,10 +512,7 @@ FloatingWindow {
             nextLine = "## " + line.substring(2);
         else
             nextLine = "# " + line;
-        const delta = nextLine.length - line.length;
-        bodyInput.text = full.substring(0, lineStart) + nextLine + full.substring(lineEnd);
-        bodyInput.cursorPosition = Math.max(lineStart, pos + delta);
-        bodyInput.forceActiveFocus();
+        replaceRange(lineStart, lineEnd, nextLine);
     }
 
     function insertCodeBlock() {
@@ -401,29 +521,67 @@ FloatingWindow {
         const full = bodyInput.text;
         const selected = start !== end ? full.substring(start, end) : "code";
         const lead = (start > 0 && full[start - 1] !== "\n") ? "\n" : "";
-        const replacement = lead + "```\n" + selected + "\n```\n";
-        bodyInput.text = full.substring(0, start) + replacement + full.substring(end);
-        bodyInput.cursorPosition = start + replacement.length;
-        bodyInput.forceActiveFocus();
+        const replacement = formatMode === "html"
+            ? `${lead}<pre><code>${BodyFormatter.escapeHtml(selected)}</code></pre>\n`
+            : `${lead}\`\`\`\n${selected}\n\`\`\`\n`;
+        replaceRange(start, end, replacement);
     }
 
     function insertTableTemplate() {
-        const pos = bodyInput.cursorPosition;
+        const start = bodyInput.selectionStart;
+        const end = bodyInput.selectionEnd;
         const full = bodyInput.text;
-        const lead = (pos > 0 && full[pos - 1] !== "\n") ? "\n\n" : "";
-        const tpl = lead + "| Column 1 | Column 2 |\n| --- | --- |\n| Value 1 | Value 2 |\n";
-        bodyInput.text = full.substring(0, pos) + tpl + full.substring(pos);
-        bodyInput.cursorPosition = pos + tpl.length;
-        bodyInput.forceActiveFocus();
+        const lead = (start > 0 && full[start - 1] !== "\n") ? "\n\n" : "";
+        const tpl = formatMode === "html"
+            ? `${lead}<table>\n  <thead><tr><th>Column 1</th><th>Column 2</th></tr></thead>\n  <tbody><tr><td>Value 1</td><td>Value 2</td></tr></tbody>\n</table>\n`
+            : `${lead}| Column 1 | Column 2 |\n| --- | --- |\n| Value 1 | Value 2 |\n`;
+        replaceRange(start, end, tpl);
     }
 
-    function cycleFormatMode() {
-        if (formatMode === "markdown")
-            formatMode = "html";
-        else if (formatMode === "html")
-            formatMode = "plain";
-        else
-            formatMode = "markdown";
+    function formatDisplayName(mode) {
+        if (mode === "html")
+            return I18n.tr("HTML", "compose");
+        if (mode === "plain")
+            return I18n.tr("Plain text", "compose");
+        return I18n.tr("Markdown", "compose");
+    }
+
+    function switchFormatMode(nextMode) {
+        if (nextMode === formatMode)
+            return;
+        const prevMode = formatMode;
+        const raw = bodyInput.text;
+        conversionBannerVisible = false;
+        formatMode = nextMode;
+        if (raw.trim() === "")
+            return;
+        DankMailService.convertFormat(prevMode, nextMode, raw, resp => {
+            if (!resp || resp.error || !resp.result || resp.result.content === undefined)
+                return;
+            const converted = String(resp.result.content);
+            if (converted === raw)
+                return;
+            modal.conversionFrom = prevMode;
+            modal.conversionTo = nextMode;
+            modal.conversionPrevText = raw;
+            modal.replaceRange(0, bodyInput.text.length, converted);
+            modal.conversionBannerVisible = true;
+        });
+    }
+
+    function keepRawBeforeConversion() {
+        if (!conversionBannerVisible)
+            return;
+        replaceRange(0, bodyInput.text.length, conversionPrevText);
+        conversionBannerVisible = false;
+    }
+
+    function undoFormatConversion() {
+        if (!conversionBannerVisible)
+            return;
+        formatMode = conversionFrom;
+        replaceRange(0, bodyInput.text.length, conversionPrevText);
+        conversionBannerVisible = false;
     }
 
     function openLinkBar() {
@@ -448,21 +606,68 @@ FloatingWindow {
                 url = "https://" + url;
         }
         const label = linkLabelInput.text.trim() !== "" ? linkLabelInput.text.trim() : url;
-        const md = "[" + label + "](" + url + ")";
-        const start = bodyInput.selectionStart;
-        const end = bodyInput.selectionEnd;
-        const full = bodyInput.text;
-        bodyInput.text = full.substring(0, start) + md + full.substring(end);
-        bodyInput.cursorPosition = start + md.length;
+        const snippet = formatMode === "html"
+            ? `<a href="${BodyFormatter.escapeHtml(url)}">${BodyFormatter.escapeHtml(label)}</a>`
+            : `[${label}](${url})`;
+        replaceRange(bodyInput.selectionStart, bodyInput.selectionEnd, snippet);
         linkLabelInput.text = "";
         linkUrlInput.text = "";
         showLinkBar = false;
-        bodyInput.forceActiveFocus();
     }
 
-    // auto: an autosave. It leaves a half-typed address in the input alone
-    // (no flushTypedRecipients) and, if a save is already running, lets that
-    // one's reply schedule the next.
+    function openPreviewContextMenu(mx, my) {
+        const rawLink = bodyPreview.linkAt(mx, my) || "";
+        const link = rawLink !== "" ? (BodyFormatter.unwrapUrl ? BodyFormatter.unwrapUrl(rawLink) : rawLink) : "";
+        const sel = BodyFormatter.stripSoftBreaks(bodyPreview.selectedText);
+        const items = [];
+        if (link !== "" && BodyFormatter.safeUrl(link)) {
+            items.push({
+                "label": I18n.tr("Open link", "context menu"),
+                "icon": "open_in_new",
+                "action": () => DankMailService.openExternalUrl(link)
+            });
+            items.push({
+                "label": I18n.tr("Copy link", "context menu"),
+                "icon": "link",
+                "sublabel": link,
+                "action": () => {
+                    DankMailService.copyText(link);
+                    modal.statusNotice = I18n.tr("Link copied", "context menu");
+                }
+            });
+            items.push({ "separator": true });
+        }
+        if (sel !== "") {
+            items.push({
+                "label": I18n.tr("Copy", "context menu"),
+                "icon": "content_copy",
+                "shortcut": "Ctrl+C",
+                "action": () => {
+                    DankMailService.copyText(sel);
+                    modal.statusNotice = I18n.tr("Copied selection", "attachment preview");
+                }
+            });
+        }
+        items.push({
+            "label": I18n.tr("Select all", "context menu"),
+            "icon": "select_all",
+            "shortcut": "Ctrl+A",
+            "action": () => {
+                bodyPreview.forceActiveFocus();
+                bodyPreview.selectAll();
+            }
+        });
+        items.push({
+            "label": I18n.tr("Copy all text", "context menu"),
+            "icon": "content_copy",
+            "action": () => {
+                DankMailService.copyText(bodyInput.text);
+                modal.statusNotice = I18n.tr("Copied all text", "attachment preview");
+            }
+        });
+        previewContextMenu.openAt(bodyPreview, mx, my, items);
+    }
+
     function saveDraft(closeAfter, auto) {
         if (!auto)
             flushTypedRecipients();
@@ -486,8 +691,6 @@ FloatingWindow {
         const session = _session;
         DankMailService.saveDraft(draftParams(), resp => {
             if (session !== modal._session) {
-                // The window moved on to another message meanwhile: send
-                // on edits left behind, or drop the draft if discarded/sent.
                 const pending = modal._exitParams[session];
                 if (pending) {
                     const rest = Object.assign({}, modal._exitParams);
@@ -525,7 +728,6 @@ FloatingWindow {
             modal.statusNotice = auto ? I18n.tr("Saved automatically", "compose") : I18n.tr("Draft saved", "compose");
             if (closeAfter)
                 modal.visible = false;
-            // Edits made while this save was running.
             if (modal.dirty) {
                 if (modal.visible)
                     autosaveTimer.restart();
@@ -535,7 +737,6 @@ FloatingWindow {
         });
     }
 
-    // drafts.save params for the message as it stands now.
     function draftParams() {
         const isHtml = formatMode === "html";
         return {
@@ -560,6 +761,7 @@ FloatingWindow {
     function discardDraft() {
         autosaveTimer.stop();
         dirty = false;
+        confirmDiscard = false;
         _discarded = true;
         _discardedSessions = _discardedSessions.concat([_session]);
         if (draftId !== "") {
@@ -573,7 +775,8 @@ FloatingWindow {
     }
 
     function send() {
-        flushTypedRecipients();
+        if (!flushTypedRecipients())
+            return;
         const totalRcpts = recipients.length + ccRecipients.length + bccRecipients.length;
         if (totalRcpts === 0 || (bodyInput.text.trim() === "" && attachments.length === 0) || sending || accountId === "")
             return;
@@ -589,7 +792,6 @@ FloatingWindow {
                 return;
             }
             modal.dirty = false;
-            // A save still running would leave a stale draft behind.
             modal._discarded = true;
             modal._discardedSessions = modal._discardedSessions.concat([modal._session]);
             modal.visible = false;
@@ -598,8 +800,11 @@ FloatingWindow {
             "bcc": bccRecipients,
             "attachments": attachments,
             "draftId": draftId,
+            "threadId": threadId,
+            "providerThreadId": providerThreadId,
+            "inReplyTo": inReplyTo,
             "htmlBody": isHtml ? bodyInput.text : "",
-            "format": formatMode === "plain" ? "plain" : (isHtml ? "html" : "auto")
+            "format": formatMode === "plain" ? "plain" : (isHtml ? "html" : "markdown")
         });
     }
 
@@ -608,24 +813,65 @@ FloatingWindow {
         onFilesSelected: paths => modal.addAttachmentFiles(paths)
     }
 
+    DankContextMenu {
+        id: previewContextMenu
+    }
+
+    Loader {
+        id: bodyHighlighterLoader
+        active: modal.visible && SyntaxService.available && modal.formatMode !== "plain"
+        source: active ? "../Modules/PreviewHighlighter.qml" : ""
+        onLoaded: {
+            item.textDocument = Qt.binding(() => bodyInput);
+            item.fileName = Qt.binding(() => modal.formatMode === "html" ? "draft.html" : "draft.md");
+            item.lightMode = Qt.binding(() => Theme.isLightMode);
+        }
+    }
+
     Shortcut {
         sequence: "Ctrl+S"
+        enabled: modal.visible
         onActivated: modal.saveDraft(false)
     }
 
     Shortcut {
         sequence: "Ctrl+B"
-        onActivated: modal.wrapSelection("**", "**", I18n.tr("bold", "compose"))
+        enabled: modal.visible && bodyInput.activeFocus && modal.formatMode !== "plain"
+        onActivated: modal.formatMode === "html"
+            ? modal.wrapSelection("<strong>", "</strong>", I18n.tr("bold", "compose"))
+            : modal.wrapSelection("**", "**", I18n.tr("bold", "compose"))
     }
 
     Shortcut {
         sequence: "Ctrl+I"
-        onActivated: modal.wrapSelection("*", "*", I18n.tr("italic", "compose"))
+        enabled: modal.visible && bodyInput.activeFocus && modal.formatMode !== "plain"
+        onActivated: modal.formatMode === "html"
+            ? modal.wrapSelection("<em>", "</em>", I18n.tr("italic", "compose"))
+            : modal.wrapSelection("*", "*", I18n.tr("italic", "compose"))
     }
 
     Shortcut {
         sequence: "Ctrl+K"
+        enabled: modal.visible && bodyInput.activeFocus && modal.formatMode !== "plain"
         onActivated: modal.openLinkBar()
+    }
+
+    Shortcut {
+        sequence: "Escape"
+        enabled: modal.visible
+        onActivated: {
+            if (modal.showLinkBar) {
+                modal.showLinkBar = false;
+                bodyInput.forceActiveFocus();
+            } else if (modal.suggestions.length > 0) {
+                modal.suggestions = [];
+                modal.suggestionIndex = -1;
+            } else if (modal.confirmDiscard) {
+                modal.confirmDiscard = false;
+            } else {
+                modal.visible = false;
+            }
+        }
     }
 
     ColumnLayout {
@@ -644,10 +890,41 @@ FloatingWindow {
             }
 
             StyledText {
-                Layout.fillWidth: true
                 text: modal.draftId !== "" ? I18n.tr("Edit draft", "compose") : I18n.tr("New message", "compose")
                 font.pixelSize: Theme.fontSizeLarge
                 font.weight: Font.DemiBold
+            }
+
+            StyledRect {
+                visible: modal.isReplyContext
+                implicitWidth: replyCtxRow.implicitWidth + Theme.spacingM * 2
+                implicitHeight: 24
+                Layout.preferredWidth: implicitWidth
+                Layout.preferredHeight: 24
+                radius: 12
+                color: Theme.secondaryContainer
+
+                RowLayout {
+                    id: replyCtxRow
+                    anchors.centerIn: parent
+                    spacing: Theme.spacingXS
+
+                    DankIcon {
+                        name: "reply"
+                        size: 13
+                        color: Theme.onSecondaryContainer
+                    }
+
+                    StyledText {
+                        text: I18n.tr("Replying in thread", "compose")
+                        font.pixelSize: Theme.fontSizeSmall - 1
+                        color: Theme.onSecondaryContainer
+                    }
+                }
+            }
+
+            Item {
+                Layout.fillWidth: true
             }
 
             StyledText {
@@ -658,7 +935,10 @@ FloatingWindow {
             }
 
             DankActionButton {
+                id: closeComposeBtn
                 iconName: "close"
+                onEntered: composeTooltip.show(closeComposeBtn, I18n.tr("Close (saves draft)", "compose"), "bottom")
+                onExited: composeTooltip.hide(closeComposeBtn)
                 onClicked: modal.visible = false
             }
         }
@@ -770,9 +1050,16 @@ FloatingWindow {
                 placeholderText: I18n.tr("To — type a name or address", "compose")
                 onTextChanged: {
                     modal.activeRecipientField = "to";
+                    modal.suggestionIndex = -1;
                     suggestDebounce.restart();
                 }
-                onAccepted: modal.addRecipientTo("to", text)
+                onKeyPressed: event => modal.handleRecipientKey("to", toInput, event)
+                onAccepted: {
+                    if (modal.suggestions.length > 0 && modal.suggestionIndex >= 0 && modal.suggestionIndex < modal.suggestions.length)
+                        modal.addRecipientTo("to", modal.suggestions[modal.suggestionIndex].email);
+                    else
+                        modal.addRecipientTo("to", text);
+                }
             }
 
             StyledRect {
@@ -852,9 +1139,16 @@ FloatingWindow {
             placeholderText: I18n.tr("Cc — carbon copy recipients", "compose")
             onTextChanged: {
                 modal.activeRecipientField = "cc";
+                modal.suggestionIndex = -1;
                 suggestDebounce.restart();
             }
-            onAccepted: modal.addRecipientTo("cc", text)
+            onKeyPressed: event => modal.handleRecipientKey("cc", ccInput, event)
+            onAccepted: {
+                if (modal.suggestions.length > 0 && modal.suggestionIndex >= 0 && modal.suggestionIndex < modal.suggestions.length)
+                    modal.addRecipientTo("cc", modal.suggestions[modal.suggestionIndex].email);
+                else
+                    modal.addRecipientTo("cc", text);
+            }
         }
 
         // BCC chips + input.
@@ -909,9 +1203,16 @@ FloatingWindow {
             placeholderText: I18n.tr("Bcc — blind carbon copy recipients", "compose")
             onTextChanged: {
                 modal.activeRecipientField = "bcc";
+                modal.suggestionIndex = -1;
                 suggestDebounce.restart();
             }
-            onAccepted: modal.addRecipientTo("bcc", text)
+            onKeyPressed: event => modal.handleRecipientKey("bcc", bccInput, event)
+            onAccepted: {
+                if (modal.suggestions.length > 0 && modal.suggestionIndex >= 0 && modal.suggestionIndex < modal.suggestions.length)
+                    modal.addRecipientTo("bcc", modal.suggestions[modal.suggestionIndex].email);
+                else
+                    modal.addRecipientTo("bcc", text);
+            }
         }
 
         Timer {
@@ -923,9 +1224,13 @@ FloatingWindow {
                 const q = activeText.trim();
                 if (q === "") {
                     modal.suggestions = [];
+                    modal.suggestionIndex = -1;
                     return;
                 }
-                DankMailService.searchContacts(q, modal.accountId, list => modal.suggestions = list);
+                DankMailService.searchContacts(q, modal.accountId, list => {
+                    modal.suggestions = list;
+                    modal.suggestionIndex = list.length > 0 ? 0 : -1;
+                });
             }
         }
 
@@ -941,10 +1246,13 @@ FloatingWindow {
                 delegate: StyledRect {
                     id: sugRow
                     required property var modelData
+                    required property int index
+                    readonly property bool highlighted: modal.suggestionIndex === index
+
                     Layout.fillWidth: true
                     implicitHeight: 34
                     radius: Theme.cornerRadiusSmall
-                    color: Theme.surfaceContainer
+                    color: highlighted ? Theme.primaryContainer : Theme.surfaceContainer
 
                     RowLayout {
                         anchors.fill: parent
@@ -955,26 +1263,28 @@ FloatingWindow {
                         DankIcon {
                             name: sugRow.modelData.source === "google" ? "person" : "history"
                             size: Theme.iconSizeSmall
-                            color: Theme.surfaceTextMedium
+                            color: sugRow.highlighted ? Theme.onPrimaryContainer : Theme.surfaceTextMedium
                         }
 
                         StyledText {
                             text: sugRow.modelData.name !== "" ? sugRow.modelData.name : sugRow.modelData.email
                             font.pixelSize: Theme.fontSizeSmall
                             font.weight: Font.Medium
+                            color: sugRow.highlighted ? Theme.onPrimaryContainer : Theme.surfaceText
                         }
 
                         StyledText {
                             Layout.fillWidth: true
                             text: sugRow.modelData.name !== "" ? sugRow.modelData.email : ""
                             font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.surfaceTextAlpha
+                            color: sugRow.highlighted ? Theme.onPrimaryContainer : Theme.surfaceTextAlpha
                             maximumLineCount: 1
                         }
                     }
 
                     StateLayer {
                         stateColor: Theme.primary
+                        onEntered: modal.suggestionIndex = sugRow.index
                         onClicked: modal.addRecipient(sugRow.modelData.email)
                     }
                 }
@@ -997,13 +1307,13 @@ FloatingWindow {
             placeholderText: I18n.tr("Subject", "compose")
         }
 
-        // Formatting, Link, and Attachment Toolbar.
+        // Formatting, Link, Attachment, Format Mode, and View Mode Toolbar.
         RowLayout {
             Layout.fillWidth: true
             spacing: 2
 
             DankActionButton {
-                visible: modal.formatMode !== "plain"
+                visible: modal.formatMode !== "plain" && modal.activeViewMode !== "preview"
                 buttonSize: 28
                 iconSize: 17
                 iconName: "title"
@@ -1013,7 +1323,7 @@ FloatingWindow {
             }
 
             DankActionButton {
-                visible: modal.formatMode !== "plain"
+                visible: modal.formatMode !== "plain" && modal.activeViewMode !== "preview"
                 buttonSize: 28
                 iconSize: 17
                 iconName: "format_bold"
@@ -1023,7 +1333,7 @@ FloatingWindow {
             }
 
             DankActionButton {
-                visible: modal.formatMode !== "plain"
+                visible: modal.formatMode !== "plain" && modal.activeViewMode !== "preview"
                 buttonSize: 28
                 iconSize: 17
                 iconName: "format_italic"
@@ -1033,7 +1343,7 @@ FloatingWindow {
             }
 
             DankActionButton {
-                visible: modal.formatMode !== "plain"
+                visible: modal.formatMode !== "plain" && modal.activeViewMode !== "preview"
                 buttonSize: 28
                 iconSize: 17
                 iconName: "format_strikethrough"
@@ -1043,7 +1353,7 @@ FloatingWindow {
             }
 
             DankActionButton {
-                visible: modal.formatMode === "markdown"
+                visible: modal.formatMode !== "plain" && modal.activeViewMode !== "preview"
                 buttonSize: 28
                 iconSize: 17
                 iconName: "add_link"
@@ -1054,37 +1364,37 @@ FloatingWindow {
             }
 
             DankActionButton {
-                visible: modal.formatMode === "markdown"
+                visible: modal.formatMode !== "plain" && modal.activeViewMode !== "preview"
                 buttonSize: 28
                 iconSize: 17
                 iconName: "format_list_bulleted"
                 onEntered: composeTooltip.show(this, I18n.tr("Bullet list", "compose"), "top")
                 onExited: composeTooltip.hide(this)
-                onClicked: modal.insertLinePrefix("- ")
+                onClicked: modal.formatMode === "html" ? modal.insertHtmlList(false) : modal.insertLinePrefix("- ", false)
             }
 
             DankActionButton {
-                visible: modal.formatMode === "markdown"
+                visible: modal.formatMode !== "plain" && modal.activeViewMode !== "preview"
                 buttonSize: 28
                 iconSize: 17
                 iconName: "format_list_numbered"
                 onEntered: composeTooltip.show(this, I18n.tr("Numbered list", "compose"), "top")
                 onExited: composeTooltip.hide(this)
-                onClicked: modal.insertLinePrefix("1. ")
+                onClicked: modal.formatMode === "html" ? modal.insertHtmlList(true) : modal.insertLinePrefix("1. ", true)
             }
 
             DankActionButton {
-                visible: modal.formatMode !== "plain"
+                visible: modal.formatMode !== "plain" && modal.activeViewMode !== "preview"
                 buttonSize: 28
                 iconSize: 17
                 iconName: "format_quote"
                 onEntered: composeTooltip.show(this, I18n.tr("Quote", "compose"), "top")
                 onExited: composeTooltip.hide(this)
-                onClicked: modal.formatMode === "html" ? modal.wrapSelection("<blockquote>", "</blockquote>", I18n.tr("text", "compose")) : modal.insertLinePrefix("> ")
+                onClicked: modal.formatMode === "html" ? modal.wrapSelection("<blockquote>", "</blockquote>", I18n.tr("text", "compose")) : modal.insertLinePrefix("> ", false)
             }
 
             DankActionButton {
-                visible: modal.formatMode !== "plain"
+                visible: modal.formatMode !== "plain" && modal.activeViewMode !== "preview"
                 buttonSize: 28
                 iconSize: 17
                 iconName: "code"
@@ -1094,7 +1404,7 @@ FloatingWindow {
             }
 
             DankActionButton {
-                visible: modal.formatMode === "markdown"
+                visible: modal.formatMode !== "plain" && modal.activeViewMode !== "preview"
                 buttonSize: 28
                 iconSize: 17
                 iconName: "terminal"
@@ -1104,7 +1414,7 @@ FloatingWindow {
             }
 
             DankActionButton {
-                visible: modal.formatMode === "markdown"
+                visible: modal.formatMode !== "plain" && modal.activeViewMode !== "preview"
                 buttonSize: 28
                 iconSize: 17
                 iconName: "table_chart"
@@ -1114,7 +1424,7 @@ FloatingWindow {
             }
 
             DankActionButton {
-                visible: modal.formatMode !== "plain"
+                visible: modal.formatMode !== "plain" && modal.activeViewMode !== "preview"
                 buttonSize: 28
                 iconSize: 17
                 iconName: "horizontal_rule"
@@ -1124,7 +1434,7 @@ FloatingWindow {
             }
 
             Rectangle {
-                visible: modal.formatMode !== "plain"
+                visible: modal.formatMode !== "plain" && modal.activeViewMode !== "preview"
                 width: 1
                 height: 18
                 color: Theme.outlineLight
@@ -1144,54 +1454,184 @@ FloatingWindow {
                 Layout.fillWidth: true
             }
 
+            // Segmented format switcher: Markdown | HTML | Plain text.
             StyledRect {
-                implicitWidth: Math.ceil(formatModeLabel.contentWidth) + Theme.spacingM * 2
+                implicitWidth: fmtSegRow.implicitWidth + 4
                 implicitHeight: 28
                 Layout.preferredWidth: implicitWidth
                 Layout.preferredHeight: 28
                 radius: 14
-                color: modal.formatMode === "plain" ? Theme.surfaceContainerHigh : Theme.secondaryContainer
+                color: Theme.surfaceContainerHigh
 
-                StyledText {
-                    id: formatModeLabel
+                Row {
+                    id: fmtSegRow
                     anchors.centerIn: parent
-                    text: modal.formatMode === "html" ? I18n.tr("HTML", "compose") : (modal.formatMode === "plain" ? I18n.tr("Plain text", "compose") : I18n.tr("Markdown", "compose"))
-                    wrapMode: Text.NoWrap
-                    elide: Text.ElideNone
-                    font.pixelSize: Theme.fontSizeSmall
-                    color: modal.formatMode === "plain" ? Theme.surfaceTextMedium : Theme.onSecondaryContainer
-                }
+                    spacing: 2
 
-                StateLayer {
-                    stateColor: Theme.primary
-                    onEntered: composeTooltip.show(parent, I18n.tr("Switch format: Markdown (HTML), custom HTML, or Plain text", "compose"), "top")
-                    onExited: composeTooltip.hide(parent)
-                    onClicked: modal.cycleFormatMode()
+                    Repeater {
+                        model: [
+                            { "key": "markdown", "label": I18n.tr("Markdown", "compose") },
+                            { "key": "html", "label": I18n.tr("HTML", "compose") },
+                            { "key": "plain", "label": I18n.tr("Plain text", "compose") }
+                        ]
+
+                        delegate: StyledRect {
+                            id: fmtSeg
+                            required property var modelData
+                            readonly property bool active: modal.formatMode === modelData.key
+
+                            width: fmtSegTxt.implicitWidth + Theme.spacingS * 2
+                            height: 24
+                            radius: 12
+                            color: active ? Theme.secondaryContainer : "transparent"
+
+                            StyledText {
+                                id: fmtSegTxt
+                                anchors.centerIn: parent
+                                text: fmtSeg.modelData.label
+                                font.pixelSize: Theme.fontSizeSmall - 1
+                                font.weight: fmtSeg.active ? Font.Medium : Theme.fontWeight
+                                color: fmtSeg.active ? Theme.onSecondaryContainer : Theme.surfaceTextMedium
+                            }
+
+                            StateLayer {
+                                stateColor: Theme.primary
+                                cornerRadius: 12
+                                onClicked: modal.switchFormatMode(fmtSeg.modelData.key)
+                            }
+                        }
+                    }
                 }
             }
 
+            // Segmented view switcher: Edit | Split | Preview (hidden in plain text).
             StyledRect {
                 visible: modal.formatMode !== "plain"
-                implicitWidth: Math.ceil(previewToggleLabel.contentWidth) + Theme.spacingM * 2
+                implicitWidth: viewSegRow.implicitWidth + 4
                 implicitHeight: 28
                 Layout.preferredWidth: implicitWidth
                 Layout.preferredHeight: 28
                 radius: 14
-                color: modal.previewMode ? Theme.primaryContainer : Theme.surfaceContainerHigh
+                color: Theme.surfaceContainerHigh
 
-                StyledText {
-                    id: previewToggleLabel
+                Row {
+                    id: viewSegRow
                     anchors.centerIn: parent
-                    text: modal.previewMode ? I18n.tr("Edit text", "compose") : I18n.tr("Preview", "compose")
-                    wrapMode: Text.NoWrap
-                    elide: Text.ElideNone
-                    font.pixelSize: Theme.fontSizeSmall
-                    color: modal.previewMode ? Theme.onPrimaryContainer : Theme.surfaceTextMedium
+                    spacing: 2
+
+                    Repeater {
+                        model: [
+                            { "key": "edit", "label": I18n.tr("Edit", "compose") },
+                            { "key": "split", "label": I18n.tr("Split", "compose") },
+                            { "key": "preview", "label": I18n.tr("Preview", "compose") }
+                        ]
+
+                        delegate: StyledRect {
+                            id: viewSeg
+                            required property var modelData
+                            readonly property bool active: modal.viewMode === modelData.key
+
+                            width: viewSegTxt.implicitWidth + Theme.spacingS * 2
+                            height: 24
+                            radius: 12
+                            color: active ? Theme.primaryContainer : "transparent"
+
+                            StyledText {
+                                id: viewSegTxt
+                                anchors.centerIn: parent
+                                text: viewSeg.modelData.label
+                                font.pixelSize: Theme.fontSizeSmall - 1
+                                font.weight: viewSeg.active ? Font.Medium : Theme.fontWeight
+                                color: viewSeg.active ? Theme.onPrimaryContainer : Theme.surfaceTextMedium
+                            }
+
+                            StateLayer {
+                                stateColor: Theme.primary
+                                cornerRadius: 12
+                                onClicked: modal.viewMode = viewSeg.modelData.key
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Assisted format conversion undo bar.
+        StyledRect {
+            visible: modal.conversionBannerVisible
+            Layout.fillWidth: true
+            implicitHeight: convRow.implicitHeight + Theme.spacingXS * 2
+            radius: Theme.cornerRadiusSmall
+            color: Theme.surfaceContainerHigh
+
+            RowLayout {
+                id: convRow
+                anchors.fill: parent
+                anchors.margins: Theme.spacingXS
+                anchors.leftMargin: Theme.spacingS
+                spacing: Theme.spacingS
+
+                DankIcon {
+                    name: "transform"
+                    size: 15
+                    color: Theme.primary
                 }
 
-                StateLayer {
-                    stateColor: Theme.primary
-                    onClicked: modal.previewMode = !modal.previewMode
+                StyledText {
+                    Layout.fillWidth: true
+                    text: I18n.tr("Converted from %1 to %2", "compose").arg(modal.formatDisplayName(modal.conversionFrom)).arg(modal.formatDisplayName(modal.conversionTo))
+                    font.pixelSize: Theme.fontSizeSmall
+                    color: Theme.surfaceTextMedium
+                    elide: Text.ElideRight
+                }
+
+                StyledRect {
+                    implicitWidth: keepRawLbl.implicitWidth + Theme.spacingM * 2
+                    implicitHeight: 24
+                    radius: 12
+                    color: Theme.surfaceContainerHighest
+
+                    StyledText {
+                        id: keepRawLbl
+                        anchors.centerIn: parent
+                        text: I18n.tr("Keep original", "compose")
+                        font.pixelSize: Theme.fontSizeSmall - 1
+                        color: Theme.surfaceText
+                    }
+
+                    StateLayer {
+                        stateColor: Theme.primary
+                        cornerRadius: 12
+                        onClicked: modal.keepRawBeforeConversion()
+                    }
+                }
+
+                StyledRect {
+                    implicitWidth: undoConvLbl.implicitWidth + Theme.spacingM * 2
+                    implicitHeight: 24
+                    radius: 12
+                    color: Theme.primaryContainer
+
+                    StyledText {
+                        id: undoConvLbl
+                        anchors.centerIn: parent
+                        text: I18n.tr("Undo", "undo banner")
+                        font.pixelSize: Theme.fontSizeSmall - 1
+                        color: Theme.onPrimaryContainer
+                    }
+
+                    StateLayer {
+                        stateColor: Theme.primary
+                        cornerRadius: 12
+                        onClicked: modal.undoFormatConversion()
+                    }
+                }
+
+                DankActionButton {
+                    buttonSize: 24
+                    iconSize: 14
+                    iconName: "close"
+                    onClicked: modal.conversionBannerVisible = false
                 }
             }
         }
@@ -1338,83 +1778,129 @@ FloatingWindow {
             }
         }
 
-        // Editor / Rich Preview pane.
-        StyledRect {
+        // Editor / Split / Rich Preview area.
+        RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            radius: Theme.cornerRadiusSmall
-            color: Theme.surfaceContainer
-            border.width: 1
-            border.color: bodyInput.activeFocus ? Theme.primary : Theme.outlineLight
+            spacing: Theme.spacingS
 
-            DankFlickable {
-                anchors.fill: parent
-                anchors.margins: Theme.spacingS
-                contentHeight: modal.previewMode ? bodyPreview.implicitHeight : Math.max(bodyInput.implicitHeight, parent.height - Theme.spacingS * 2)
-                clip: true
+            StyledRect {
+                visible: modal.activeViewMode !== "preview"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredWidth: 0
+                radius: Theme.cornerRadiusSmall
+                color: Theme.surfaceContainer
+                border.width: 1
+                border.color: bodyInput.activeFocus ? Theme.primary : Theme.outlineLight
 
-                TextEdit {
-                    id: bodyInput
-                    visible: !modal.previewMode || modal.formatMode === "plain"
-                    width: parent.width
-                    height: Math.max(implicitHeight, parent.height)
-                    wrapMode: TextEdit.Wrap
-                    textFormat: TextEdit.PlainText
-                    selectByMouse: true
-                    color: Theme.surfaceText
-                    selectionColor: Theme.primarySelected
-                    font.family: modal.formatMode === "html" ? Theme.monoFontFamily : Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeMedium
+                DankFlickable {
+                    anchors.fill: parent
+                    anchors.margins: Theme.spacingS
+                    contentHeight: Math.max(bodyInput.implicitHeight, parent.height - Theme.spacingS * 2)
+                    clip: true
 
-                    Keys.onPressed: event => {
-                        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ControlModifier)) {
-                            event.accepted = true;
-                            modal.send();
-                        } else if (event.matches(StandardKey.Paste)) {
-                            modal.pasteIntoBody(event);
+                    TextEdit {
+                        id: bodyInput
+                        width: parent.width
+                        height: Math.max(implicitHeight, parent.height)
+                        wrapMode: TextEdit.Wrap
+                        textFormat: TextEdit.PlainText
+                        selectByMouse: true
+                        color: Theme.surfaceText
+                        selectionColor: Theme.primarySelected
+                        selectedTextColor: Theme.surfaceText
+                        font.family: modal.formatMode === "html" ? Theme.monoFontFamily : Theme.fontFamily
+                        font.pixelSize: Theme.fontSizeMedium
+
+                        Keys.onPressed: event => {
+                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ControlModifier)) {
+                                event.accepted = true;
+                                modal.send();
+                            } else if (event.matches(StandardKey.Paste)) {
+                                modal.pasteIntoBody(event);
+                            }
+                        }
+
+                        StyledText {
+                            visible: bodyInput.text === "" && !bodyInput.activeFocus
+                            text: modal.formatMode === "html" ? I18n.tr("Write HTML body… Ctrl+Enter sends", "compose") : I18n.tr("Write your message… Ctrl+Enter sends", "compose")
+                            color: Theme.surfaceTextAlpha
                         }
                     }
-
-                    StyledText {
-                        visible: bodyInput.text === "" && !bodyInput.activeFocus
-                        text: modal.formatMode === "html" ? I18n.tr("Write HTML body… Ctrl+Enter sends", "compose") : I18n.tr("Write your message… Ctrl+Enter sends", "compose")
-                        color: Theme.surfaceTextAlpha
-                    }
                 }
+            }
 
-                TextEdit {
-                    id: bodyPreview
-                    visible: modal.previewMode && modal.formatMode !== "plain"
-                    width: parent.width
-                    readOnly: true
-                    selectByMouse: true
-                    wrapMode: TextEdit.Wrap
-                    textFormat: TextEdit.RichText
-                    color: Theme.surfaceText
-                    selectionColor: Theme.primarySelected
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeMedium
-                    text: modal.formatMode === "html"
-                        ? BodyFormatter.sanitizeDraftHtml(bodyInput.text)
-                        : BodyFormatter.format(bodyInput.text, {
-                            linkColor: String(Theme.primary),
-                            quoteColor: String(Theme.surfaceTextMedium),
-                            linkLabel: I18n.tr("Link", "message body"),
-                            markdownItalics: true,
-                            headingColor: String(Theme.primary),
-                            codeBg: String(Theme.surfaceContainer),
-                            tableHeaderColor: String(Theme.surfaceContainerHigh),
-                            monoFont: String(Theme.monoFontFamily),
-                            monoSize: Theme.fontSizeSmall
-                        })
-                    onLinkActivated: link => {
-                        const clean = BodyFormatter.unwrapUrl ? BodyFormatter.unwrapUrl(link) : link;
-                        if (BodyFormatter.safeUrl(clean))
-                            DankMailService.openExternalUrl(clean);
-                    }
+            StyledRect {
+                visible: modal.activeViewMode !== "edit"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredWidth: 0
+                radius: Theme.cornerRadiusSmall
+                color: Theme.surfaceContainerLow
+                border.width: 1
+                border.color: Theme.outlineLight
 
-                    HoverHandler {
-                        cursorShape: bodyPreview.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor
+                DankFlickable {
+                    anchors.fill: parent
+                    anchors.margins: Theme.spacingS
+                    contentHeight: Math.max(bodyPreview.implicitHeight, parent.height - Theme.spacingS * 2)
+                    clip: true
+
+                    TextEdit {
+                        id: bodyPreview
+                        width: parent.width
+                        readOnly: true
+                        selectByMouse: true
+                        persistentSelection: true
+                        wrapMode: TextEdit.Wrap
+                        textFormat: TextEdit.RichText
+                        color: Theme.surfaceText
+                        selectionColor: Theme.primarySelected
+                        selectedTextColor: Theme.surfaceText
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSizeMedium
+                        text: modal.formatMode === "html"
+                            ? BodyFormatter.sanitizeDraftHtml(bodyInput.text)
+                            : BodyFormatter.format(bodyInput.text, {
+                                linkColor: String(Theme.primary),
+                                quoteColor: String(Theme.surfaceTextMedium),
+                                linkLabel: I18n.tr("Link", "message body"),
+                                markdownItalics: true,
+                                headingColor: String(Theme.primary),
+                                codeBg: String(Theme.surfaceContainer),
+                                tableHeaderColor: String(Theme.surfaceContainerHigh),
+                                monoFont: String(Theme.monoFontFamily),
+                                monoSize: Theme.fontSizeSmall
+                            })
+                        onLinkActivated: link => {
+                            const clean = BodyFormatter.unwrapUrl ? BodyFormatter.unwrapUrl(link) : link;
+                            if (BodyFormatter.safeUrl(clean))
+                                DankMailService.openExternalUrl(clean);
+                        }
+
+                        Keys.onPressed: event => {
+                            if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_C) {
+                                const sel = BodyFormatter.stripSoftBreaks(bodyPreview.selectedText);
+                                if (sel !== "") {
+                                    DankMailService.copyText(sel);
+                                    event.accepted = true;
+                                }
+                            }
+                        }
+
+                        HoverHandler {
+                            cursorShape: bodyPreview.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.RightButton
+                            onPressed: mouse => {
+                                modal.openPreviewContextMenu(mouse.x, mouse.y);
+                                mouse.accepted = true;
+                            }
+                        }
                     }
                 }
             }
@@ -1425,7 +1911,7 @@ FloatingWindow {
             spacing: Theme.spacingS
 
             StyledRect {
-                visible: modal.draftId !== ""
+                visible: (modal.draftId !== "" || modal.hasContent()) && !modal.confirmDiscard
                 implicitWidth: Math.ceil(discardLabel.contentWidth) + Theme.spacingL * 2
                 implicitHeight: 36
                 Layout.preferredWidth: implicitWidth
@@ -1445,7 +1931,66 @@ FloatingWindow {
 
                 StateLayer {
                     stateColor: Theme.error
-                    onClicked: modal.discardDraft()
+                    onClicked: {
+                        if (modal.hasContent() || modal.draftId !== "")
+                            modal.confirmDiscard = true;
+                        else
+                            modal.discardDraft();
+                    }
+                }
+            }
+
+            RowLayout {
+                visible: modal.confirmDiscard
+                spacing: Theme.spacingXS
+
+                StyledRect {
+                    implicitWidth: Math.ceil(confirmDiscardLbl.contentWidth) + Theme.spacingL * 2
+                    implicitHeight: 36
+                    Layout.preferredWidth: implicitWidth
+                    Layout.preferredHeight: 36
+                    radius: 18
+                    color: Theme.error
+
+                    StyledText {
+                        id: confirmDiscardLbl
+                        anchors.centerIn: parent
+                        text: I18n.tr("Discard?", "compose")
+                        wrapMode: Text.NoWrap
+                        elide: Text.ElideNone
+                        font.pixelSize: Theme.fontSizeSmall
+                        font.weight: Font.DemiBold
+                        color: Theme.surface
+                    }
+
+                    StateLayer {
+                        stateColor: Theme.surface
+                        onClicked: modal.discardDraft()
+                    }
+                }
+
+                StyledRect {
+                    implicitWidth: Math.ceil(cancelDiscardLbl.contentWidth) + Theme.spacingL * 2
+                    implicitHeight: 36
+                    Layout.preferredWidth: implicitWidth
+                    Layout.preferredHeight: 36
+                    radius: 18
+                    color: Theme.surfaceContainerHigh
+
+                    StyledText {
+                        id: cancelDiscardLbl
+                        anchors.centerIn: parent
+                        text: I18n.tr("Cancel", "compose")
+                        wrapMode: Text.NoWrap
+                        elide: Text.ElideNone
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: Theme.surfaceText
+                    }
+
+                    StateLayer {
+                        stateColor: Theme.primary
+                        onClicked: modal.confirmDiscard = false
+                    }
                 }
             }
 
