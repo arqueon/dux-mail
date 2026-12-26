@@ -2,6 +2,16 @@
 
 All notable changes to **Dux Mail** (`dux-mail`, formerly **DankMail** — `dmail` daemon, `dmail mcp` server, Quickshell UI, and the **Dux Mail** `dankmailUnread` Dux Shell companion) are documented in this file.
 
+## [Unreleased]
+
+### Fixed — Attachment Preview Selection & Copy Parity with `dux-files`
+- **Document and slide previews (`PreviewSelectableText.qml`, `PreviewRichText.qml`, `PreviewDocument.qml`, `PreviewSlides.qml`):**
+  - `Ctrl+A` with the cursor inside a paragraph, quote, list item, code block or the speaker notes now selects the whole document or slide instead of that block alone.
+  - `Ctrl+C` inside a block goes through the app's copy path (`dms cl copy`, with the *Copied selection* notice) instead of Qt's own clipboard.
+  - Only the focused block keeps a selection, so what is highlighted is what gets copied; *Select all* now shows as a real text selection in every block.
+- **PDF text without poppler (`PreviewPdf.qml`):** when `pdftotext` is not installed, *Copy current page* and *Copy all pages* read the text with Qt's PDF engine through a hidden `PdfSelection` (a few pages per turn, capped at 2 MB). *Copy all pages* used to copy only the current page in that case.
+- **Selected text (`PreviewView.js`, `DankMailService.copyText`):** Qt line separators (`U+2028`) are copied as line breaks.
+
 ## [0.10.0] - 2026-12-25
 
 ### Added — `dux-qt-runtime`, Rich Composer, External Mail Openers, Link & Image Copy

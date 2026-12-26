@@ -181,7 +181,7 @@ Singleton {
     function copyText(text) {
         if (text === undefined || text === null)
             return;
-        const val = String(text).replace(/\u200b/g, "").replace(/\u2029/g, "\n").trim();
+        const val = String(text).replace(/\u200b/g, "").replace(/[\u2028\u2029]/g, "\n").trim();
         if (val === "")
             return;
         try {

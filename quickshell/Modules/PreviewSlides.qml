@@ -123,10 +123,12 @@ Item {
         });
     }
 
-    function copySelectionOrAll() {
-        const focused = Window.window ? Window.window.activeFocusItem : null;
-        if (!allSelected && focused && focused.selectedText !== undefined) {
-            const sel = PreviewView.cleanSelectedText(focused.selectedText);
+    // A focused block passes its own selection; the overlay and the toolbar
+    // pass nothing and get whatever the focused block has selected.
+    function copySelectionOrAll(selection) {
+        if (!allSelected) {
+            const focused = Window.window ? Window.window.activeFocusItem : null;
+            const sel = PreviewView.cleanSelectedText(selection ?? focused?.selectedText ?? "");
             if (sel !== "") {
                 DankMailService.copyText(sel);
                 copiedNotice(I18n.tr("Copied selection", "attachment preview"));
@@ -139,6 +141,12 @@ Item {
         }
         copyCurrentSlide();
         return true;
+    }
+
+    // Menu of a text block. While everything is selected a block's selection
+    // is its whole text, so "Copy" would copy that block alone: leave it out.
+    function openMenu(source, mx, my, context) {
+        openContextMenu(source, mx, my, context?.link ?? "", allSelected ? "" : (context?.selection ?? ""), "");
     }
 
     function openContextMenu(targetItem, mx, my, linkUrl, selectedText, tableTsv, imagePath) {
@@ -337,14 +345,9 @@ Item {
                                 visible: blk.bType === "heading" || blk.bType === "paragraph"
                                 width: parent.width
                                 runs: blk.modelData.runs
-                                allSelected: root.allSelected
+                                host: root
                                 font.pixelSize: blk.bType === "heading" ? Theme.fontSizeXLarge : Theme.fontSizeMedium
                                 font.weight: blk.bType === "heading" ? Font.Bold : Theme.fontWeight
-                                onActiveFocusChanged: {
-                                    if (activeFocus)
-                                        root.allSelected = false;
-                                }
-                                onContextMenuRequested: (src, mx, my, link, sel) => root.openContextMenu(src, mx, my, link, sel, "")
                             }
 
                             Image {
@@ -398,11 +401,9 @@ Item {
         anchors.bottomMargin: Theme.spacingS
         height: visible ? Math.min(120, notesEdit.implicitHeight + Theme.spacingM * 2 + 18) : 0
         radius: Theme.cornerRadiusSmall
-        color: root.allSelected
-            ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.14)
-            : Theme.surfaceContainerHigh
+        color: Theme.surfaceContainerHigh
         border.width: 1
-        border.color: root.allSelected ? Theme.primary : Theme.outlineVariant
+        border.color: Theme.outlineVariant
 
         Column {
             anchors.fill: parent
@@ -423,33 +424,15 @@ Item {
                 contentWidth: width
                 contentHeight: notesEdit.implicitHeight
 
-                TextEdit {
+                PreviewSelectableText {
                     id: notesEdit
 
                     width: parent.width
-                    readOnly: true
-                    selectByMouse: true
-                    persistentSelection: true
+                    host: root
+                    textFormat: TextEdit.PlainText
                     wrapMode: TextEdit.Wrap
                     text: root.activeSlide?.notes ?? ""
-                    color: Theme.surfaceText
-                    selectionColor: Theme.primarySelected
-                    selectedTextColor: Theme.surfaceText
-                    font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSizeSmall
-                    onActiveFocusChanged: {
-                        if (activeFocus)
-                            root.allSelected = false;
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        acceptedButtons: Qt.RightButton
-                        onPressed: mouse => {
-                            root.openContextMenu(notesEdit, mouse.x, mouse.y, "", PreviewView.cleanSelectedText(notesEdit.selectedText), "");
-                            mouse.accepted = true;
-                        }
-                    }
                 }
             }
         }

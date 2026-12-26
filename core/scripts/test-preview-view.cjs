@@ -12,6 +12,7 @@ const pv = vm.runInNewContext(
 
 test('cleanSelectedText strips zero-width soft breaks and normalizes Qt paragraph separators', () => {
     assert.equal(pv.cleanSelectedText('https://exam\u200bple.org/a\u2029next line'), 'https://example.org/a\nnext line');
+    assert.equal(pv.cleanSelectedText('first line\u2028second line'), 'first line\nsecond line');
 });
 
 test('tableToTSV exports headers and rows cleanly for spreadsheets', () => {

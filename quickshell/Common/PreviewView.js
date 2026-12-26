@@ -138,7 +138,7 @@ function cleanSelectedText(text) {
         return "";
     return String(text)
         .replace(/\u200b/g, "")
-        .replace(/\u2029/g, "\n");
+        .replace(/[\u2028\u2029]/g, "\n");
 }
 
 function sanitizeTsvCell(cell) {

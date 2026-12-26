@@ -229,10 +229,12 @@ Item {
         copiedNotice(I18n.tr("Copied all text", "attachment preview"));
     }
 
-    function copySelectionOrAll() {
-        const focused = Window.window ? Window.window.activeFocusItem : null;
-        if (!allSelected && focused && focused.selectedText !== undefined) {
-            const sel = PreviewView.cleanSelectedText(focused.selectedText);
+    // A focused block passes its own selection; the overlay and the toolbar
+    // pass nothing and get whatever the focused block has selected.
+    function copySelectionOrAll(selection) {
+        if (!allSelected) {
+            const focused = Window.window ? Window.window.activeFocusItem : null;
+            const sel = PreviewView.cleanSelectedText(selection ?? focused?.selectedText ?? "");
             if (sel !== "") {
                 DankMailService.copyText(sel);
                 copiedNotice(I18n.tr("Copied selection", "attachment preview"));
@@ -252,6 +254,12 @@ Item {
             else
                 root.copiedNotice(I18n.tr("Image copied", "attachment preview"));
         });
+    }
+
+    // Menu of a text block. While everything is selected a block's selection
+    // is its whole text, so "Copy" would copy that block alone: leave it out.
+    function openMenu(source, mx, my, context) {
+        openContextMenu(source, mx, my, context?.link ?? "", allSelected ? "" : (context?.selection ?? ""), "");
     }
 
     function openContextMenu(targetItem, mx, my, linkUrl, selectedText, tableTsv, imagePath) {
@@ -342,7 +350,7 @@ Item {
 
             width: maxWidth
             runs: blockData?.runs
-            allSelected: root.allSelected
+            host: root
             font.pixelSize: {
                 if (bType !== "heading")
                     return Theme.fontSizeMedium;
@@ -358,11 +366,6 @@ Item {
                 }
             }
             font.weight: bType === "heading" ? Font.Bold : Theme.fontWeight
-            onActiveFocusChanged: {
-                if (activeFocus)
-                    root.allSelected = false;
-            }
-            onContextMenuRequested: (src, mx, my, link, sel) => root.openContextMenu(src, mx, my, link, sel, "")
         }
     }
 
@@ -400,15 +403,10 @@ Item {
                 anchors.rightMargin: Theme.spacingS
                 anchors.topMargin: Theme.spacingS
                 runs: quoteBox.blockData?.runs
-                allSelected: root.allSelected
+                host: root
                 color: Theme.surfaceVariantText
                 font.pixelSize: Theme.fontSizeMedium
                 font.italic: true
-                onActiveFocusChanged: {
-                    if (activeFocus)
-                        root.allSelected = false;
-                }
-                onContextMenuRequested: (src, mx, my, link, sel) => root.openContextMenu(src, mx, my, link, sel, "")
             }
         }
     }
@@ -426,13 +424,11 @@ Item {
             implicitHeight: codeEdit.contentHeight + Theme.spacingM * 2
             height: implicitHeight
             radius: Theme.cornerRadiusSmall
-            color: root.allSelected
-                ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.12)
-                : Theme.surfaceContainer
+            color: Theme.surfaceContainer
             border.width: 1
-            border.color: root.allSelected ? Theme.primary : Theme.outlineVariant
+            border.color: Theme.outlineVariant
 
-            TextEdit {
+            PreviewSelectableText {
                 id: codeEdit
 
                 anchors.left: parent.left
@@ -441,30 +437,12 @@ Item {
                 anchors.leftMargin: Theme.spacingM
                 anchors.rightMargin: Theme.spacingM
                 anchors.topMargin: Theme.spacingM
-                readOnly: true
-                selectByMouse: true
-                persistentSelection: true
+                host: root
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
                 text: codeBox.blockData?.text ?? ""
-                color: Theme.surfaceText
-                selectionColor: Theme.primarySelected
-                selectedTextColor: Theme.surfaceText
                 font.family: Theme.monoFontFamily
                 font.pixelSize: Theme.fontSizeSmall
-                onActiveFocusChanged: {
-                    if (activeFocus)
-                        root.allSelected = false;
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    acceptedButtons: Qt.RightButton
-                    onPressed: mouse => {
-                        root.openContextMenu(codeEdit, mouse.x, mouse.y, "", PreviewView.cleanSelectedText(codeEdit.selectedText), "");
-                        mouse.accepted = true;
-                    }
-                }
             }
         }
     }
@@ -511,13 +489,8 @@ Item {
                     PreviewRichText {
                         width: Math.max(1, listRow.width - listRow.leftPadding - 28)
                         runs: listRow.modelData.runs
-                        allSelected: root.allSelected
+                        host: root
                         font.pixelSize: Theme.fontSizeMedium
-                        onActiveFocusChanged: {
-                            if (activeFocus)
-                                root.allSelected = false;
-                        }
-                        onContextMenuRequested: (src, mx, my, link, sel) => root.openContextMenu(src, mx, my, link, sel, "")
                     }
                 }
             }

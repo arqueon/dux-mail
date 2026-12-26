@@ -5,6 +5,7 @@ import QtQuick.Pdf
 import qs.Common
 import qs.Services
 import qs.Widgets
+import "../Common/PreviewView.js" as PreviewView
 
 Item {
     id: root
@@ -31,6 +32,9 @@ Item {
     readonly property int currentMatch: view.searchModel ? view.searchModel.currentResult : -1
     readonly property string selectedText: String(view.selectedText || "").trim()
     readonly property bool hasSelection: selectedText !== ""
+    readonly property int localCopyMaxChars: 2 * 1024 * 1024
+    readonly property int localCopyPagesPerTurn: 20
+    property int localCopyRun: 0
 
     signal copiedNotice(string message)
 
@@ -181,17 +185,61 @@ Item {
                 root.copiedNotice(I18n.tr("Copied page %1", "attachment preview").arg(pageNum));
                 return;
             }
-            // Fallback when pdftotext is unavailable: select current page in Qt PDF view.
-            root.selectAll();
-            const fallback = root.findActiveSelectionText();
-            if (fallback !== "") {
-                DankMailService.copyText(fallback);
-                root.clearSelection();
-                root.copiedNotice(I18n.tr("Copied page %1", "attachment preview").arg(pageNum));
-            } else {
-                root.copiedNotice(I18n.tr("No selectable text on this page", "attachment preview"));
-            }
+            root.copyPageLocally(pageNum - 1);
         });
+    }
+
+    // Without pdftotext (poppler is optional) or without the daemon, the text
+    // comes from Qt's own PDF engine, off a selection the reader never sees.
+    function pageText(page) {
+        extractor.page = page;
+        extractor.selectAll();
+        const text = PreviewView.cleanSelectedText(extractor.text).trim();
+        extractor.clear();
+        return text;
+    }
+
+    function copyPageLocally(page) {
+        const txt = pageText(page);
+        if (txt === "") {
+            copiedNotice(I18n.tr("No selectable text on this page", "attachment preview"));
+            return;
+        }
+        DankMailService.copyText(txt);
+        copiedNotice(I18n.tr("Copied page %1", "attachment preview").arg(page + 1));
+    }
+
+    // Reads a few pages per turn so a long document does not freeze the window.
+    function copyAllPagesLocally() {
+        const run = ++localCopyRun;
+        const parts = [];
+        let size = 0;
+        let page = 0;
+        const step = () => {
+            if (!root || run !== root.localCopyRun || pdfDoc.status !== PdfDocument.Ready)
+                return;
+            const stop = Math.min(pdfDoc.pageCount, page + root.localCopyPagesPerTurn);
+            for (; page < stop && size < root.localCopyMaxChars; page++) {
+                const text = root.pageText(page);
+                if (text === "")
+                    continue;
+                parts.push(text);
+                size += text.length;
+            }
+            if (page < pdfDoc.pageCount && size < root.localCopyMaxChars) {
+                Qt.callLater(step);
+                return;
+            }
+            if (parts.length === 0) {
+                root.copiedNotice(I18n.tr("No selectable text in this PDF", "attachment preview"));
+                return;
+            }
+            DankMailService.copyText(parts.join("\n\n"));
+            root.copiedNotice(page < pdfDoc.pageCount
+                ? I18n.tr("Copied text (first 2 MB)", "attachment preview")
+                : I18n.tr("Copied all text", "attachment preview"));
+        };
+        step();
     }
 
     function copyAllText() {
@@ -213,7 +261,7 @@ Item {
                     : I18n.tr("Copied all text", "attachment preview"));
                 return;
             }
-            root.copyCurrentPageText();
+            root.copyAllPagesLocally();
         });
     }
 
@@ -275,6 +323,7 @@ Item {
     }
     onSourceChanged: {
         restorePage = -1;
+        localCopyRun++;
         clearSelection();
     }
     onZoomChanged: applyView()
@@ -299,6 +348,13 @@ Item {
         id: pdfDoc
 
         source: root.reloading ? "" : root.source
+    }
+
+    PdfSelection {
+        id: extractor
+
+        visible: false
+        document: pdfDoc
     }
 
     PdfBookmarkModel {
