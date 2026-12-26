@@ -2,7 +2,7 @@
 
 All notable changes to **Dux Mail** (`dux-mail`, formerly **DankMail** — `dmail` daemon, `dmail mcp` server, Quickshell UI, and the **Dux Mail** `dankmailUnread` Dux Shell companion) are documented in this file.
 
-## [Unreleased]
+## [0.10.1] - 2026-12-25
 
 ### Fixed — Attachment Preview Selection & Copy Parity with `dux-files`
 - **Document and slide previews (`PreviewSelectableText.qml`, `PreviewRichText.qml`, `PreviewDocument.qml`, `PreviewSlides.qml`):**
