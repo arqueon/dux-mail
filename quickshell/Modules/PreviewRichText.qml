@@ -6,12 +6,16 @@ import "../Common/PreviewView.js" as PreviewView
 PreviewSelectableText {
     property var runs: []
 
+    signal anchorActivated(string link)
+
     textFormat: TextEdit.RichText
     wrapMode: TextEdit.Wrap
     text: PreviewView.runsToRichText(runs, String(Theme.primary))
 
     onLinkActivated: link => {
-        if (/^(https?|mailto):/i.test(link))
+        if (link.startsWith("#"))
+            anchorActivated(link);
+        else if (/^(https?|mailto):/i.test(link))
             DankMailService.openExternalUrl(link);
     }
 }

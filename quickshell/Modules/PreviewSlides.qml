@@ -88,6 +88,14 @@ Item {
         stepSlide(direction);
     }
 
+    function scrollStep(direction) {
+        slideScroll.cancelFlick();
+        slideScroll.isMomentumActive = false;
+        slideScroll.momentumVelocity = 0;
+        const maxY = Math.max(0, slideScroll.contentHeight - slideScroll.height);
+        slideScroll.contentY = Math.max(0, Math.min(maxY, slideScroll.contentY + direction * Theme.fontSizeMedium * 4));
+    }
+
     function selectAll() {
         if (!activeSlide)
             return;
@@ -285,6 +293,7 @@ Item {
             anchors.fill: parent
             anchors.margins: Theme.spacingM
             source: visible ? Paths.toFileUrl(root.activeSlide.blocks[0].src) : ""
+            sourceSize.width: PreviewView.decodeWidth(width, Screen.devicePixelRatio)
             fillMode: Image.PreserveAspectFit
             asynchronous: true
             smooth: true
@@ -367,10 +376,11 @@ Item {
                                 visible: blk.bType === "image" && (blk.modelData.src ?? "") !== ""
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 width: parent.width
-                                height: status === Image.Ready && sourceSize.width > 0
-                                    ? Math.min(Math.max(380, slideScroll.height * 0.85), sourceSize.height * (width / sourceSize.width))
+                                height: status === Image.Ready && implicitWidth > 0
+                                    ? Math.min(Math.max(380, slideScroll.height * 0.85), implicitHeight * (width / implicitWidth))
                                     : 0
                                 source: visible ? Paths.toFileUrl(blk.modelData.src) : ""
+                                sourceSize.width: PreviewView.decodeWidth(width, Screen.devicePixelRatio)
                                 fillMode: Image.PreserveAspectFit
                                 asynchronous: true
                                 smooth: true

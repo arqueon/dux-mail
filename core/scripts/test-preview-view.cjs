@@ -7,7 +7,7 @@ const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../../quickshell/Common/PreviewView.js'), 'utf8');
 const pv = vm.runInNewContext(
     source.replace(/^\.pragma library\s*/, '') +
-    '\n({kindFor, canZoom, cleanSelectedText, rowToTSV, tableToTSV, blocksToPlainText, slideToPlainText, slidesToPlainText})'
+    '\n({kindFor, canZoom, cleanSelectedText, rowToTSV, tableToTSV, blocksToPlainText, slideToPlainText, slidesToPlainText, runsToRichText, decodeWidth, anchorTarget})'
 );
 
 test('cleanSelectedText strips zero-width soft breaks and normalizes Qt paragraph separators', () => {
@@ -62,4 +62,23 @@ test('canZoom respects zoom bounds', () => {
     assert.equal(pv.canZoom(0.25, 1), true);
     assert.equal(pv.canZoom(8, 1), false);
     assert.equal(pv.canZoom(8, -1), true);
+});
+
+test('runsToRichText keeps tabs and repeated spaces', () => {
+    assert.equal(pv.runsToRichText([{text: 'a\tb  <c>', bold: true}], '#3399ff'),
+        '<span style="white-space:pre-wrap"><b>a\tb  &lt;c&gt;</b></span>');
+});
+
+test('decodeWidth follows the shown size in steps', () => {
+    assert.equal(pv.decodeWidth(640, 1), 768);
+    assert.equal(pv.decodeWidth(640, 2), 1280);
+    assert.equal(pv.decodeWidth(0, 0), 256);
+});
+
+test('anchorTarget finds the heading of a link', () => {
+    const outline = [{id: 'install', target: 4}, {id: 'configuración', target: 9}];
+    assert.equal(pv.anchorTarget(outline, '#Install'), 4);
+    assert.equal(pv.anchorTarget(outline, '#configuraci%C3%B3n'), 9);
+    assert.equal(pv.anchorTarget(outline, '#100%'), -1);
+    assert.equal(pv.anchorTarget(outline, 'https://example.org'), -1);
 });

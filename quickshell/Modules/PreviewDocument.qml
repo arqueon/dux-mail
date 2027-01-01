@@ -96,7 +96,7 @@ Item {
         docFlick.contentY = 0;
     }
 
-    function load() {
+    function load(keepPosition) {
         const req = ++requestId;
         allSelected = false;
         if (path === "") {
@@ -128,13 +128,19 @@ Item {
                 return;
             }
             const data = resp.result;
-            root.blockPage = 0;
+            const page = keepPosition === true ? root.blockPage : 0;
+            const scroll = keepPosition === true ? docFlick.contentY : 0;
             root.pendingLocalJump = -1;
             root.blocks = data.blocks ?? [];
+            root.blockPage = Math.min(page, root.pageCount - 1);
             root.outline = data.outline ?? [];
             root.warnings = data.warnings ?? [];
             root.sourceToggle = data.sourceToggle === true;
             root.resetScroll();
+            if (root.blockPage === page && scroll > 0) {
+                docColumn.forceLayout();
+                docFlick.contentY = Math.max(0, Math.min(docFlick.contentHeight - docFlick.height, scroll));
+            }
         });
     }
 
@@ -144,6 +150,8 @@ Item {
         const item = blockRepeater.itemAt(localIdx);
         if (!item)
             return;
+        // Right after a part change the blocks have no position yet.
+        docColumn.forceLayout();
         docFlick.cancelFlick();
         docFlick.isMomentumActive = false;
         docFlick.momentumVelocity = 0;
@@ -169,6 +177,12 @@ Item {
             return;
         }
         scrollToLocalIndex(localIdx);
+    }
+
+    function jumpToAnchor(link) {
+        const target = PreviewView.anchorTarget(outline, link);
+        if (target >= 0)
+            jumpToBlock(target);
     }
 
     function goToPage(nextPage) {
@@ -215,6 +229,14 @@ Item {
         docFlick.momentumVelocity = 0;
         const maxY = Math.max(0, docFlick.contentHeight - docFlick.height);
         docFlick.contentY = Math.max(0, Math.min(maxY, docFlick.contentY + direction * docFlick.height * 0.85));
+    }
+
+    function scrollStep(direction) {
+        docFlick.cancelFlick();
+        docFlick.isMomentumActive = false;
+        docFlick.momentumVelocity = 0;
+        const maxY = Math.max(0, docFlick.contentHeight - docFlick.height);
+        docFlick.contentY = Math.max(0, Math.min(maxY, docFlick.contentY + direction * Theme.fontSizeMedium * 4));
     }
 
     function selectAll() {
@@ -336,7 +358,7 @@ Item {
     onVisibleBlocksChanged: blockArea.clear()
     onPathChanged: reloadTimer.restart()
     onMimeChanged: reloadTimer.restart()
-    onRevisionChanged: load()
+    onRevisionChanged: load(!loading)
 
     Timer {
         id: reloadTimer
@@ -360,6 +382,7 @@ Item {
 
             width: maxWidth
             runs: blockData?.runs
+            onAnchorActivated: link => root.jumpToAnchor(link)
             host: root
             blockSelection: blockArea
             font.pixelSize: {
@@ -414,6 +437,7 @@ Item {
                 anchors.rightMargin: Theme.spacingS
                 anchors.topMargin: Theme.spacingS
                 runs: quoteBox.blockData?.runs
+                onAnchorActivated: link => root.jumpToAnchor(link)
                 host: root
                 blockSelection: blockArea
                 linePrefix: "> "
@@ -503,6 +527,7 @@ Item {
                     PreviewRichText {
                         width: Math.max(1, listRow.width - listRow.leftPadding - 28)
                         runs: listRow.modelData.runs
+                        onAnchorActivated: link => root.jumpToAnchor(link)
                         host: root
                         blockSelection: blockArea
                         copyGroup: listCol
@@ -536,7 +561,8 @@ Item {
             readonly property string imgSrc: blockData?.src ?? ""
 
             width: Math.min(maxWidth, 640)
-            height: status === Image.Ready ? Math.min(420, sourceSize.height * (width / Math.max(1, sourceSize.width))) : 0
+            height: status === Image.Ready && implicitWidth > 0 ? Math.min(420, implicitHeight * (width / implicitWidth)) : 0
+            sourceSize.width: PreviewView.decodeWidth(width, Screen.devicePixelRatio)
             source: imgSrc !== "" ? Paths.toFileUrl(imgSrc) : ""
             fillMode: Image.PreserveAspectFit
             asynchronous: true

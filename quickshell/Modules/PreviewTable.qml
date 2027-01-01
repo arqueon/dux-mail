@@ -30,6 +30,7 @@ Item {
     property int sortCol: -1
     property bool sortDesc: false
     property int requestId: 0
+    property bool scanCapped: false
     property bool allSelected: false
 
     readonly property int pageSize: 500
@@ -61,12 +62,13 @@ Item {
         rowOffset = 0;
         totalRows = 0;
         hasMore = false;
+        scanCapped = false;
         sortCol = -1;
         sortDesc = false;
         allSelected = false;
     }
 
-    function load(sheetIdx, offset) {
+    function load(sheetIdx, offset, keepView) {
         const req = ++requestId;
         allSelected = false;
         if (path === "") {
@@ -93,6 +95,9 @@ Item {
             }
             const data = resp.result;
             const t = data.table;
+            const keep = keepView === true && (t.columns ?? []).length === root.columns.length;
+            const scrollX = hScroll.contentX;
+            const scrollY = rowList.contentY - rowList.originY;
             root.sourceToggle = data.sourceToggle === true;
             root.sheets = t.sheets ?? [];
             root.activeSheet = t.activeSheet ?? 0;
@@ -101,11 +106,18 @@ Item {
             root.rowOffset = t.rowOffset ?? 0;
             root.totalRows = t.totalRows ?? root.rawRows.length;
             root.hasMore = t.hasMore === true;
-            root.sortCol = -1;
-            root.sortDesc = false;
-            root.displayRows = root.rawRows;
+            root.scanCapped = t.scanCapped === true;
+            if (!keep) {
+                root.sortCol = -1;
+                root.sortDesc = false;
+            }
+            root.applySort();
             rowList.positionViewAtBeginning();
-            hScroll.contentX = 0;
+            hScroll.contentX = keep ? scrollX : 0;
+            if (keep) {
+                rowList.forceLayout();
+                root.scrollRowsTo(rowList.originY + scrollY);
+            }
         });
     }
 
@@ -127,6 +139,15 @@ Item {
         else {
             sortCol = colIdx;
             sortDesc = false;
+        }
+        applySort();
+    }
+
+    function applySort() {
+        const colIdx = sortCol;
+        if (colIdx < 0) {
+            displayRows = rawRows;
+            return;
         }
         const numeric = columns[colIdx]?.numeric === true;
         const copy = rawRows.slice();
@@ -168,7 +189,19 @@ Item {
     }
 
     function scrollPage(direction) {
-        rowList.contentY = Math.max(0, Math.min(Math.max(0, rowList.contentHeight - rowList.height), rowList.contentY + direction * rowList.height * 0.85));
+        scrollRowsTo(rowList.contentY + direction * rowList.height * 0.85);
+    }
+
+    function scrollStep(direction) {
+        scrollRowsTo(rowList.contentY + direction * rowHeight * 2);
+    }
+
+    function scrollRowsTo(y) {
+        rowList.cancelFlick();
+        rowList.isMomentumActive = false;
+        rowList.momentumVelocity = 0;
+        const top = rowList.originY;
+        rowList.contentY = Math.max(top, Math.min(top + Math.max(0, rowList.contentHeight - rowList.height), y));
     }
 
     function selectAll() {
@@ -231,7 +264,7 @@ Item {
 
     onPathChanged: reloadTimer.restart()
     onMimeChanged: reloadTimer.restart()
-    onRevisionChanged: load(activeSheet, rowOffset)
+    onRevisionChanged: load(activeSheet, rowOffset, !loading)
 
     Timer {
         id: reloadTimer
@@ -511,7 +544,9 @@ Item {
 
         StyledText {
             Layout.fillWidth: true
-            text: I18n.tr("Rows %1–%2 of %3 · %4 columns", "attachment preview")
+            text: (root.scanCapped
+                ? I18n.tr("Rows %1–%2 of %3+ · %4 columns", "attachment preview")
+                : I18n.tr("Rows %1–%2 of %3 · %4 columns", "attachment preview"))
                 .arg(root.totalRows === 0 ? 0 : root.rowOffset + 1)
                 .arg(root.rowOffset + root.displayRows.length)
                 .arg(root.totalRows)

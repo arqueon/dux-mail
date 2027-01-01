@@ -28,6 +28,8 @@ type TextPageResult struct {
 	TotalLines int    `json:"totalLines"`
 	HasMore    bool   `json:"hasMore"`
 	ScanCapped bool   `json:"scanCapped,omitempty"`
+	// LineCut means a line longer than the page was shown only in part.
+	LineCut bool `json:"lineCut,omitempty"`
 }
 
 func trimPartialRune(data []byte) []byte {
@@ -113,6 +115,7 @@ func ReadTextPage(path string, lineOffset, lineLimit, maxBytes int) (TextPageRes
 		pageCapped bool
 		hasMore    bool
 		scanCapped bool
+		lineCut    bool
 	)
 
 	for {
@@ -142,7 +145,7 @@ func ReadTextPage(path string, lineOffset, lineLimit, maxBytes int) (TextPageRes
 			if len(line) > maxBytes {
 				line = trimPartialRune(line[:maxBytes])
 				pageCapped = true
-				hasMore = true
+				lineCut = true
 			}
 			if !utf8.Valid(line) {
 				buf.Write(bytes.ToValidUTF8(line, []byte("\uFFFD")))
@@ -175,6 +178,7 @@ func ReadTextPage(path string, lineOffset, lineLimit, maxBytes int) (TextPageRes
 		TotalLines: totalLines,
 		HasMore:    hasMore,
 		ScanCapped: scanCapped,
+		LineCut:    lineCut,
 	}, nil
 }
 

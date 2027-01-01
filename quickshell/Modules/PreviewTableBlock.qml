@@ -13,6 +13,7 @@ Rectangle {
     property real maxWidth: 600
     property int maxRows: 40
     property bool bordered: true
+    property int extraRows: 0
     property bool allSelected: false
     property var blockSelection: null
     property bool blockSelected: false
@@ -23,7 +24,8 @@ Rectangle {
     readonly property bool highlighted: blockSelected || allSelected
     readonly property int unitLength: 1000
     readonly property var headerCells: blockData?.headers ?? []
-    readonly property var bodyRows: (blockData?.rows ?? []).slice(0, maxRows)
+    readonly property var bodyRows: (blockData?.rows ?? []).slice(0, maxRows + extraRows)
+    readonly property int hiddenRows: (blockData?.rows ?? []).length - bodyRows.length
     readonly property int colCount: {
         let n = headerCells.length;
         for (let i = 0; i < bodyRows.length; i++)
@@ -38,7 +40,7 @@ Rectangle {
     readonly property bool needsHScroll: tableWidth > innerWidth + 1
 
     width: maxWidth
-    implicitHeight: tblCol.implicitHeight + Theme.spacingS * 2 + (needsHScroll ? Theme.spacingS + 6 : 0)
+    implicitHeight: tblFlick.height + Theme.spacingS * 2 + (hiddenRows > 0 ? moreRows.height : 0)
     height: implicitHeight
     radius: Theme.cornerRadiusSmall
     color: highlighted
@@ -66,17 +68,18 @@ Rectangle {
     }
 
     function claimsPress(point) {
-        return point.y > tblFlick.y + tblCol.height && needsHScroll;
+        return point.y > tblFlick.y + tblCol.height && (hiddenRows > 0 || needsHScroll);
     }
 
     function cursorNear(point) {
-        return Qt.ArrowCursor;
+        return hiddenRows > 0 && point.y >= moreRows.y ? Qt.PointingHandCursor : Qt.ArrowCursor;
     }
 
     function copyText() {
         return blockSelected ? PreviewView.tableToTSV(blockData?.headers ?? [], blockData?.rows ?? []) : "";
     }
 
+    onBlockDataChanged: extraRows = 0
     Component.onCompleted: blockSelection?.add(root)
     Component.onDestruction: blockSelection?.remove(root)
 
@@ -190,6 +193,33 @@ Rectangle {
                 root.contextMenuRequested(tblFlick, mouse.x, mouse.y, tsv);
                 mouse.accepted = true;
             }
+        }
+    }
+
+    Item {
+        id: moreRows
+
+        visible: root.hiddenRows > 0
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: Theme.spacingS
+        height: moreLabel.implicitHeight + Theme.spacingXS
+
+        StyledText {
+            id: moreLabel
+
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
+            text: I18n.tr("Show more rows (%1 hidden)", "attachment preview").arg(root.hiddenRows)
+            color: Theme.primary
+            font.pixelSize: Theme.fontSizeSmall
+        }
+
+        MouseArea {
+            anchors.fill: moreLabel
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.extraRows += 200
         }
     }
 }

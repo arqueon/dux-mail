@@ -59,3 +59,22 @@ func TestReadTextPageBinaryRejected(t *testing.T) {
 		t.Fatalf("expected binary=true, got %+v", res)
 	}
 }
+
+func TestReadTextPageCutLine(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "long.txt")
+	for _, tc := range []struct {
+		tail string
+		more bool
+	}{{"", false}, {"\nlast\n", true}} {
+		if err := os.WriteFile(p, []byte(strings.Repeat("x", 4096)+tc.tail), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		page, err := ReadTextPage(p, 0, 10, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Text) != 1024 || !page.LineCut || !page.Truncated || page.HasMore != tc.more {
+			t.Fatalf("tail %q: lineCut=%v truncated=%v hasMore=%v", tc.tail, page.LineCut, page.Truncated, page.HasMore)
+		}
+	}
+}

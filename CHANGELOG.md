@@ -7,6 +7,15 @@ All notable changes to **Dux Mail** (`dux-mail`, formerly **DankMail** — `dmai
 ### Added — Selection Across Blocks in Attachment Previews
 - **Document and slide previews (`PreviewBlockSelection.qml`):** a drag now selects across headings, paragraphs, lists, quotes, code and tables instead of stopping at the end of one paragraph, and scrolls past the edge. Double click takes a word, a third click the block, `Shift`+click extends the selection. Tables in between are selected whole and copied as TSV; lists and quotes keep their markers.
 - `Esc` and *Clear selection* now also work in document and slide previews.
+- `Up`/`Down` scroll text, documents, tables and slides in the large view; `PageUp`/`PageDown` also work in tables.
+
+### Fixed — Attachment Preview Readers & Viewers (Parity with `dux-files`)
+- **Spreadsheets:** XLSX dates and times show as dates instead of serial numbers, and decimals as `1.1` instead of `1.1000000000000001`. A `+` after the row total says when the file has more rows than the preview reads.
+- **Word, OpenDocument and RTF:** numbered lists keep their numbers; text box paragraphs stay apart; text deleted with change tracking is hidden; images and headings inside ODT lists are kept; RTF smart quotes, dashes and non-breaking spaces are kept, and its code page is respected.
+- **Slides (PPTX and ODP):** the title comes from the title placeholder, not from the first text box.
+- **Markdown and HTML:** text inside Markdown HTML blocks and blocks inside list items are no longer dropped, YAML front matter no longer shows as a heading, code and images in HTML lists and quotes are kept, and `&nbsp;` no longer joins words.
+- **Encodings:** HTML and CSV files that are not UTF-8 show their accented letters.
+- **Viewers:** `#links` jump to their heading; tabs and repeated spaces are kept; documents and tables keep their place and sort when the file is refreshed; images decode near the size they are shown at; long document tables offer *Show more rows*; a line too long to show whole says so, and *Next lines* no longer opens an empty page after it.
 
 ## [0.10.1] - 2026-12-25
 
