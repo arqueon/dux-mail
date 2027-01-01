@@ -28,7 +28,7 @@ Item {
     readonly property var slidesView: slidesLoader.item
     readonly property bool pdfFailed: pdfLoader.status === Loader.Error || pageView?.failed === true
     readonly property bool mediaFailed: mediaLoader.status === Loader.Error || mediaView?.failed === true
-    readonly property bool hasSelection: kind === "pdf" && pageView?.hasSelection === true
+    readonly property bool hasSelection: (kind === "pdf" || kind === "document" || kind === "slides") && activeTextViewer()?.hasSelection === true
     readonly property bool canCopyText: {
         if (path === "")
             return false;
@@ -87,8 +87,9 @@ Item {
     }
 
     function clearSelection() {
-        if (kind === "pdf" && pageView && typeof pageView.clearSelection === "function")
-            pageView.clearSelection();
+        const v = activeTextViewer();
+        if (v && typeof v.clearSelection === "function")
+            v.clearSelection();
     }
 
     function copyAllText() {

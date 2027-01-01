@@ -175,6 +175,17 @@ function tableToTSV(columns, rows, defaultColPrefix) {
     return lines.join("\n");
 }
 
+function listItemPrefix(item, index, listOrdered) {
+    const indent = "  ".repeat(Math.min(item.depth || 0, 6));
+    if (item.checked === true)
+        return `${indent}[x] `;
+    if (item.checked === false)
+        return `${indent}[ ] `;
+    if (item.ordered === true)
+        return `${indent}${item.number || (index + 1)}. `;
+    return listOrdered ? `${indent}${index + 1}. ` : `${indent}• `;
+}
+
 function blocksToPlainText(blocks) {
     if (!blocks || blocks.length === 0)
         return "";
@@ -203,19 +214,9 @@ function blocksToPlainText(blocks) {
             const lines = [];
             for (let j = 0; j < items.length; j++) {
                 const it = items[j];
-                const indent = "  ".repeat(Math.min(it.depth || 0, 6));
-                let marker = "•";
-                if (it.checked === true)
-                    marker = "[x]";
-                else if (it.checked === false)
-                    marker = "[ ]";
-                else if (it.ordered === true)
-                    marker = `${it.number || (j + 1)}.`;
-                else if (b.ordered === true)
-                    marker = `${j + 1}.`;
                 const text = runsToPlainText(it.runs).trim();
                 if (text !== "")
-                    lines.push(`${indent}${marker} ${text}`);
+                    lines.push(listItemPrefix(it, j, b.ordered === true) + text);
             }
             if (lines.length > 0)
                 parts.push(lines.join("\n"));

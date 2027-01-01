@@ -14,9 +14,14 @@ Rectangle {
     property int maxRows: 40
     property bool bordered: true
     property bool allSelected: false
+    property var blockSelection: null
+    property bool blockSelected: false
+    property var copyGroup: root
 
     signal contextMenuRequested(var sourceItem, real mx, real my, string tableTsv)
 
+    readonly property bool highlighted: blockSelected || allSelected
+    readonly property int unitLength: 1000
     readonly property var headerCells: blockData?.headers ?? []
     readonly property var bodyRows: (blockData?.rows ?? []).slice(0, maxRows)
     readonly property int colCount: {
@@ -36,12 +41,44 @@ Rectangle {
     implicitHeight: tblCol.implicitHeight + Theme.spacingS * 2 + (needsHScroll ? Theme.spacingS + 6 : 0)
     height: implicitHeight
     radius: Theme.cornerRadiusSmall
-    color: allSelected
+    color: highlighted
         ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.12)
         : (bordered ? Theme.surfaceContainer : Theme.surfaceContainerHigh)
-    border.width: bordered || allSelected ? 1 : 0
-    border.color: allSelected ? Theme.primary : Theme.outlineVariant
+    border.width: bordered || highlighted ? 1 : 0
+    border.color: highlighted ? Theme.primary : Theme.outlineVariant
     clip: true
+
+    // A table is selected whole.
+    function positionNear(x, y) {
+        return Math.round(Math.max(0, Math.min(1, y / Math.max(1, height))) * unitLength);
+    }
+
+    function selectBetween(start, end) {
+        blockSelected = end > start;
+    }
+
+    function wordAt(position) {
+        return null;
+    }
+
+    function linkNear(x, y) {
+        return "";
+    }
+
+    function claimsPress(point) {
+        return point.y > tblFlick.y + tblCol.height && needsHScroll;
+    }
+
+    function cursorNear(point) {
+        return Qt.ArrowCursor;
+    }
+
+    function copyText() {
+        return blockSelected ? PreviewView.tableToTSV(blockData?.headers ?? [], blockData?.rows ?? []) : "";
+    }
+
+    Component.onCompleted: blockSelection?.add(root)
+    Component.onDestruction: blockSelection?.remove(root)
 
     Flickable {
         id: tblFlick

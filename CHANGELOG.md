@@ -2,6 +2,12 @@
 
 All notable changes to **Dux Mail** (`dux-mail`, formerly **DankMail** — `dmail` daemon, `dmail mcp` server, Quickshell UI, and the **Dux Mail** `dankmailUnread` Dux Shell companion) are documented in this file.
 
+## [Unreleased]
+
+### Added — Selection Across Blocks in Attachment Previews
+- **Document and slide previews (`PreviewBlockSelection.qml`):** a drag now selects across headings, paragraphs, lists, quotes, code and tables instead of stopping at the end of one paragraph, and scrolls past the edge. Double click takes a word, a third click the block, `Shift`+click extends the selection. Tables in between are selected whole and copied as TSV; lists and quotes keep their markers.
+- `Esc` and *Clear selection* now also work in document and slide previews.
+
 ## [0.10.1] - 2026-12-25
 
 ### Fixed — Attachment Preview Selection & Copy Parity with `dux-files`

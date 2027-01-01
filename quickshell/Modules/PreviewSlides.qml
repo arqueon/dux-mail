@@ -32,6 +32,8 @@ Item {
         return b.length === 1 && b[0].type === "image" && (b[0].src ?? "") !== "";
     }
 
+    readonly property bool hasSelection: allSelected || blockArea.active
+
     signal copiedNotice(string message)
 
     function showTip(item, text) {
@@ -123,12 +125,17 @@ Item {
         });
     }
 
+    function clearSelection() {
+        allSelected = false;
+        blockArea.clear();
+    }
+
     // A focused block passes its own selection; the overlay and the toolbar
     // pass nothing and get whatever the focused block has selected.
     function copySelectionOrAll(selection) {
         if (!allSelected) {
             const focused = Window.window ? Window.window.activeFocusItem : null;
-            const sel = PreviewView.cleanSelectedText(selection ?? focused?.selectedText ?? "");
+            const sel = PreviewView.cleanSelectedText(selection ?? (blockArea.selectedText() || focused?.selectedText) ?? "");
             if (sel !== "") {
                 DankMailService.copyText(sel);
                 copiedNotice(I18n.tr("Copied selection", "attachment preview"));
@@ -151,6 +158,8 @@ Item {
 
     function openContextMenu(targetItem, mx, my, linkUrl, selectedText, tableTsv, imagePath) {
         const items = [];
+        if (!allSelected && !selectedText)
+            selectedText = blockArea.selectedText();
         if (imagePath && imagePath !== "") {
             items.push({
                 "label": I18n.tr("Copy image", "context menu"),
@@ -218,6 +227,7 @@ Item {
         ctxMenu.openAt(targetItem, mx, my, items);
     }
 
+    onActiveSlideChanged: clearSelection()
     onPathChanged: {
         currentSlide = 0;
         reloadTimer.restart();
@@ -346,6 +356,7 @@ Item {
                                 width: parent.width
                                 runs: blk.modelData.runs
                                 host: root
+                                blockSelection: blockArea
                                 font.pixelSize: blk.bType === "heading" ? Theme.fontSizeXLarge : Theme.fontSizeMedium
                                 font.weight: blk.bType === "heading" ? Font.Bold : Theme.fontWeight
                             }
@@ -381,12 +392,22 @@ Item {
                                 maxRows: 25
                                 bordered: false
                                 allSelected: root.allSelected
+                                blockSelection: blockArea
                                 blockData: blk.bType === "table" ? blk.modelData : ({})
                                 onContextMenuRequested: (src, mx, my, tsv) => root.openContextMenu(src, mx, my, "", "", tsv)
                             }
                         }
                     }
                 }
+            }
+
+            PreviewBlockSelection {
+                id: blockArea
+
+                width: slideScroll.width
+                height: Math.max(slideScroll.height, slideScroll.contentHeight)
+                host: root
+                flickable: slideScroll
             }
         }
     }

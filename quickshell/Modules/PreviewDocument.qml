@@ -33,6 +33,8 @@ Item {
     readonly property bool hasOutline: outline.length > 0
     readonly property int sectionCount: outline.length
 
+    readonly property bool hasSelection: allSelected || blockArea.active
+
     signal copiedNotice(string message)
 
     function showTip(item, text) {
@@ -229,12 +231,17 @@ Item {
         copiedNotice(I18n.tr("Copied all text", "attachment preview"));
     }
 
+    function clearSelection() {
+        allSelected = false;
+        blockArea.clear();
+    }
+
     // A focused block passes its own selection; the overlay and the toolbar
     // pass nothing and get whatever the focused block has selected.
     function copySelectionOrAll(selection) {
         if (!allSelected) {
             const focused = Window.window ? Window.window.activeFocusItem : null;
-            const sel = PreviewView.cleanSelectedText(selection ?? focused?.selectedText ?? "");
+            const sel = PreviewView.cleanSelectedText(selection ?? (blockArea.selectedText() || focused?.selectedText) ?? "");
             if (sel !== "") {
                 DankMailService.copyText(sel);
                 copiedNotice(I18n.tr("Copied selection", "attachment preview"));
@@ -264,6 +271,8 @@ Item {
 
     function openContextMenu(targetItem, mx, my, linkUrl, selectedText, tableTsv, imagePath) {
         const items = [];
+        if (!allSelected && !selectedText)
+            selectedText = blockArea.selectedText();
         if (imagePath && imagePath !== "") {
             items.push({
                 "label": I18n.tr("Copy image", "context menu"),
@@ -324,6 +333,7 @@ Item {
         ctxMenu.openAt(targetItem, mx, my, items);
     }
 
+    onVisibleBlocksChanged: blockArea.clear()
     onPathChanged: reloadTimer.restart()
     onMimeChanged: reloadTimer.restart()
     onRevisionChanged: load()
@@ -351,6 +361,7 @@ Item {
             width: maxWidth
             runs: blockData?.runs
             host: root
+            blockSelection: blockArea
             font.pixelSize: {
                 if (bType !== "heading")
                     return Theme.fontSizeMedium;
@@ -404,6 +415,8 @@ Item {
                 anchors.topMargin: Theme.spacingS
                 runs: quoteBox.blockData?.runs
                 host: root
+                blockSelection: blockArea
+                linePrefix: "> "
                 color: Theme.surfaceVariantText
                 font.pixelSize: Theme.fontSizeMedium
                 font.italic: true
@@ -438,6 +451,7 @@ Item {
                 anchors.rightMargin: Theme.spacingM
                 anchors.topMargin: Theme.spacingM
                 host: root
+                blockSelection: blockArea
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
                 text: codeBox.blockData?.text ?? ""
@@ -490,6 +504,9 @@ Item {
                         width: Math.max(1, listRow.width - listRow.leftPadding - 28)
                         runs: listRow.modelData.runs
                         host: root
+                        blockSelection: blockArea
+                        copyGroup: listCol
+                        copyPrefix: PreviewView.listItemPrefix(listRow.modelData, listRow.index, listCol.blockData?.ordered === true)
                         font.pixelSize: Theme.fontSizeMedium
                     }
                 }
@@ -502,6 +519,7 @@ Item {
 
         PreviewTableBlock {
             allSelected: root.allSelected
+            blockSelection: blockArea
             onContextMenuRequested: (src, mx, my, tsv) => root.openContextMenu(src, mx, my, "", "", tsv)
         }
     }
@@ -685,6 +703,15 @@ Item {
                         }
                     }
                 }
+            }
+
+            PreviewBlockSelection {
+                id: blockArea
+
+                width: docFlick.width
+                height: Math.max(docFlick.height, docFlick.contentHeight)
+                host: root
+                flickable: docFlick
             }
         }
 
