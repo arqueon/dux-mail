@@ -248,3 +248,87 @@ func TestTableReportsScanCap(t *testing.T) {
 	assert.True(t, res.Truncated)
 	assert.False(t, res.Table.ScanCapped)
 }
+
+func tableRows(b Block) [][]string {
+	if len(b.Headers) == 0 {
+		return b.Rows
+	}
+	return append([][]string{b.Headers}, b.Rows...)
+}
+
+func blockTypes(blocks []Block) []string {
+	var out []string
+	for _, b := range blocks {
+		out = append(out, b.Type)
+	}
+	return out
+}
+
+func TestTableCellImagesFollowTheTable(t *testing.T) {
+	docx := map[string]string{
+		"word/_rels/document.xml.rels": `<Relationships><Relationship Id="r1" Target="media/a.png"/></Relationships>`,
+		"word/media/a.png":             "png",
+		"word/document.xml": docxBody(`<w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>` +
+			`<w:tc><w:p><w:r><w:drawing><a:blip xmlns:a="a" xmlns:r="r" r:embed="r1"/></w:drawing></w:r></w:p></w:tc></w:tr></w:tbl>`),
+	}
+	odt := map[string]string{
+		"Pictures/a.png": "png",
+		"content.xml": odtBody(`<table:table><table:table-row><table:table-cell><text:p>A</text:p></table:table-cell>` +
+			`<table:table-cell><text:p><draw:frame><draw:image xlink:href="Pictures/a.png"/><svg:desc>ALT</svg:desc></draw:frame></text:p></table:table-cell></table:table-row></table:table>`),
+	}
+	for name, res := range map[string]Result{
+		"markdown": inspectText(t, "a.md", "| A | B |\n|---|---|\n| x | ![](pic.png) |\n"),
+		"list":     inspectText(t, "b.md", "- i\n\n  | A | B |\n  |---|---|\n  | x | ![](pic.png) |\n"),
+		"html":     inspectText(t, "a.html", `<table><tr><td>A</td><td><img src="pic.png"></td></tr></table>`),
+		"docx":     inspectZip(t, "a.docx", docx),
+		"odt":      inspectZip(t, "a.odt", odt),
+	} {
+		types := blockTypes(res.Blocks)
+		if name == "list" {
+			types = types[1:]
+		}
+		assert.Equal(t, []string{"table", "image"}, types, name)
+	}
+	// A table that only lays out images has no grid to show.
+	res := inspectText(t, "a.md", "| | |\n|---|---|\n| ![](pic.png) | ![](pic.png) |\n")
+	assert.Equal(t, []string{"image", "image"}, blockTypes(res.Blocks))
+}
+
+func TestHTMLTableCellLines(t *testing.T) {
+	res := inspectText(t, "a.html", "<table><tr><td>Mon<br>Tue</td><td><p>One</p>\n<p>Two</p></td><td> a <b>b</b>\n c </td></tr></table>")
+	require.Len(t, res.Blocks, 1)
+	assert.Equal(t, [][]string{{"Mon\nTue", "One\nTwo", "a b c"}}, tableRows(res.Blocks[0]))
+}
+
+func TestDOCXTableCellTabsAndTextBoxes(t *testing.T) {
+	box := `<w:txbxContent><w:p><w:r><w:t>Box</w:t></w:r></w:p></w:txbxContent>`
+	res := inspectZip(t, "a.docx", map[string]string{"word/document.xml": docxBody(
+		`<w:tbl><w:tr><w:tc><w:p><w:pPr><w:tabs><w:tab w:val="left"/></w:tabs></w:pPr><w:r><w:t>Name</w:t><w:tab/><w:t>Date</w:t></w:r></w:p></w:tc>` +
+			`<w:tc><w:p><w:r><w:t>Before</w:t></w:r><w:r><mc:AlternateContent><mc:Choice>` + box + `</mc:Choice><mc:Fallback>` + box + `</mc:Fallback></mc:AlternateContent></w:r></w:p></w:tc></w:tr></w:tbl>`)})
+	require.Len(t, res.Blocks, 1)
+	assert.Equal(t, [][]string{{"Name\tDate", "Before\nBox"}}, tableRows(res.Blocks[0]))
+}
+
+func odtBody(body string) string {
+	return `<office:document-content xmlns:office="urn:office" xmlns:text="urn:text" xmlns:table="urn:table" xmlns:draw="urn:draw" xmlns:xlink="urn:xlink" ` +
+		`xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"><office:body><office:text>` + body + `</office:text></office:body></office:document-content>`
+}
+
+func TestODTFrames(t *testing.T) {
+	box := `<draw:frame><draw:text-box><text:p>Annual Report</text:p><text:p>2026</text:p></draw:text-box><svg:title>ALT</svg:title></draw:frame>`
+	res := inspectZip(t, "a.odt", map[string]string{"content.xml": odtBody(
+		`<text:p>Before` + box + `after</text:p><text:p>` + box + `</text:p>` +
+			`<text:p>one<draw:frame><draw:image><text:p/></draw:image><svg:desc>ALT</svg:desc></draw:frame> two <text:title>Field</text:title></text:p>` +
+			`<table:table><table:table-row><table:table-cell><text:p>a</text:p><text:p>b<text:tab/>c</text:p></table:table-cell></table:table-row></table:table>`)})
+	require.Len(t, res.Blocks, 4)
+	assert.Equal(t, []string{"paragraph:Before\nAnnual Report\n2026\nafter", "paragraph:Annual Report\n2026", "paragraph:one two Field"}, outlineOf(res.Blocks[:3]))
+	assert.Equal(t, [][]string{{"a\nb\tc"}}, tableRows(res.Blocks[3]))
+}
+
+func TestODSCellSkipsImageAltText(t *testing.T) {
+	sheet := strings.NewReplacer("<office:text>", "<office:spreadsheet>", "</office:text>", "</office:spreadsheet>").Replace(odtBody(
+		`<table:table table:name="S"><table:table-row><table:table-cell><text:p>h</text:p></table:table-cell></table:table-row>` +
+			`<table:table-row><table:table-cell><draw:frame><svg:title>ALT</svg:title></draw:frame><text:p>v</text:p></table:table-cell></table:table-row></table:table>`))
+	res := inspectZip(t, "a.ods", map[string]string{"content.xml": sheet})
+	assert.Equal(t, [][]string{{"v"}}, res.Table.Rows)
+}

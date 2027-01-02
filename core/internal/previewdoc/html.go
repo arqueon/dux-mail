@@ -206,8 +206,8 @@ var htmlInlineTags = map[string]bool{
 	"font": true, "big": true, "tt": true, "var": true, "time": true, "img": true,
 }
 
-// htmlBreakTags start and end a line when they are flattened into a list item
-// or a quote.
+// htmlBreakTags start and end a line when they are flattened into a list item,
+// a quote or a table cell.
 var htmlBreakTags = map[string]bool{
 	"p": true, "div": true, "pre": true, "blockquote": true, "ul": true, "ol": true,
 	"li": true, "dl": true, "dt": true, "dd": true, "table": true, "tr": true,
@@ -411,6 +411,7 @@ func (w *htmlWalker) collectList(listNode *xhtml.Node, listDepth, domDepth int, 
 func (w *htmlWalker) emitTable(tbl *xhtml.Node, depth int) {
 	var headers []string
 	var rows [][]string
+	var imgs []Block
 	var visit func(*xhtml.Node, int)
 	visit = func(n *xhtml.Node, d int) {
 		if n == nil || d > 64 {
@@ -431,7 +432,8 @@ func (w *htmlWalker) emitTable(tbl *xhtml.Node, depth int) {
 					allTH = false
 				}
 				if len(cells) < maxTableCols {
-					cells = append(cells, strings.TrimSpace(collapseWS(htmlExtractText(cell))))
+					runs := tidyRuns(w.collectInline(cell, htmlInline{}, d+1, &imgs))
+					cells = append(cells, strings.TrimSpace(runsPlainText(runs)))
 				}
 			}
 			if len(cells) > 0 {
@@ -449,7 +451,7 @@ func (w *htmlWalker) emitTable(tbl *xhtml.Node, depth int) {
 	}
 	visit(tbl, depth)
 	if len(headers) > 0 || len(rows) > 0 {
-		w.addBlock(Block{Type: "table", Headers: headers, Rows: rows})
+		w.addBlocks(tableWithImages(headers, rows, imgs))
 	}
 }
 

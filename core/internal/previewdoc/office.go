@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -538,6 +539,7 @@ func (p *docxParser) extractImgRel(rid string) *Block {
 
 func (p *docxParser) parseTable(dec *xml.Decoder) {
 	var all [][]string
+	var imgs []Block
 	depth := 1
 	for depth > 0 {
 		tok, err := dec.Token()
@@ -559,7 +561,7 @@ func (p *docxParser) parseTable(dec *xml.Decoder) {
 					case xml.StartElement:
 						rDepth++
 						if rv.Name.Local == "tc" {
-							cell := parseDocxCell(dec)
+							cell := p.parseCell(dec, &imgs)
 							rDepth--
 							if len(row) < maxTableCols {
 								row = append(row, cell)
@@ -581,16 +583,32 @@ func (p *docxParser) parseTable(dec *xml.Decoder) {
 	if len(all) == 0 {
 		return
 	}
-	blk := Block{Type: "table", Headers: all[0]}
-	if len(all) > 1 {
-		blk.Rows = all[1:]
+	for _, b := range tableWithImages(all[0], all[1:], imgs) {
+		p.addBlock(b)
 	}
-	p.addBlock(blk)
 }
 
-func parseDocxCell(dec *xml.Decoder) string {
+// tableWithImages puts the images of the cells after their table, since cells
+// only hold text. A table that only lays out images is left out.
+func tableWithImages(headers []string, rows [][]string, imgs []Block) []Block {
+	hasText := func(cells []string) bool {
+		return slices.ContainsFunc(cells, func(c string) bool { return c != "" })
+	}
+	if len(imgs) > 0 && !hasText(headers) && !slices.ContainsFunc(rows, hasText) {
+		return imgs
+	}
+	return append([]Block{{Type: "table", Headers: headers, Rows: rows}}, imgs...)
+}
+
+func (p *docxParser) parseCell(dec *xml.Decoder, imgs *[]Block) string {
 	var parts []string
 	var cur strings.Builder
+	flush := func() {
+		if s := strings.TrimSpace(cur.String()); s != "" {
+			parts = append(parts, s)
+		}
+		cur.Reset()
+	}
 	inT, depth := false, 1
 	for depth > 0 {
 		tok, err := dec.Token()
@@ -601,10 +619,27 @@ func parseDocxCell(dec *xml.Decoder) string {
 		case xml.StartElement:
 			depth++
 			switch v.Name.Local {
+			case "Fallback", "pPr":
+				// The VML copy of a text box, and the tab stops of a paragraph.
+				_ = skipElement(dec)
+				depth--
+			case "p":
+				// A text box opens a paragraph inside another one.
+				flush()
 			case "t":
 				inT = true
+			case "tab":
+				cur.WriteByte('\t')
 			case "br":
 				cur.WriteByte('\n')
+			case "blip":
+				if img := p.extractImgRel(xmlAttr(v, "embed")); img != nil {
+					*imgs = append(*imgs, *img)
+				}
+			case "imagedata":
+				if img := p.extractImgRel(xmlAttr(v, "id")); img != nil {
+					*imgs = append(*imgs, *img)
+				}
 			}
 		case xml.CharData:
 			if inT {
@@ -615,17 +650,12 @@ func parseDocxCell(dec *xml.Decoder) string {
 			case "t":
 				inT = false
 			case "p":
-				if s := strings.TrimSpace(cur.String()); s != "" {
-					parts = append(parts, s)
-				}
-				cur.Reset()
+				flush()
 			}
 			depth--
 		}
 	}
-	if s := strings.TrimSpace(cur.String()); s != "" {
-		parts = append(parts, s)
-	}
+	flush()
 	return strings.Join(parts, "\n")
 }
 
@@ -724,8 +754,8 @@ func inspectODT(ctx context.Context, path string) (Result, error) {
 				_ = skipElement(dec)
 			case "table":
 				if inText {
-					if tbl := parseODTTable(dec); tbl != nil {
-						add(*tbl)
+					for _, b := range parseODTTable(dec, sz, path, &imgs) {
+						add(b)
 					}
 				}
 			}
@@ -742,6 +772,19 @@ func collectODTInline(dec *xml.Decoder, sz *safeZip, docPath string, imgCount *i
 	var runs []Run
 	var imgs []Block
 	var hrefStack []string
+	// Paragraphs of a text box start and end a line, unless they are empty.
+	var boxStarts []int
+	pendingBreak := false
+	endsLine := func(rs []Run) bool {
+		return len(rs) == 0 || strings.HasSuffix(rs[len(rs)-1].Text, "\n")
+	}
+	addRun := func(r Run) {
+		if pendingBreak && !endsLine(runs) {
+			runs = append(runs, Run{Text: "\n"})
+		}
+		pendingBreak = false
+		runs = append(runs, r)
+	}
 	depth := 1
 	for depth > 0 {
 		tok, err := dec.Token()
@@ -759,14 +802,22 @@ func collectODTInline(dec *xml.Decoder, sz *safeZip, docPath string, imgCount *i
 				} else if n > 64 {
 					n = 64
 				}
-				runs = append(runs, Run{Text: strings.Repeat(" ", n)})
+				addRun(Run{Text: strings.Repeat(" ", n)})
 			case "tab":
-				runs = append(runs, Run{Text: "\t"})
+				addRun(Run{Text: "\t"})
 			case "line-break":
-				runs = append(runs, Run{Text: "\n"})
+				addRun(Run{Text: "\n"})
+			case "p", "h":
+				boxStarts = append(boxStarts, len(runs))
 			case "note", "annotation":
 				_ = skipElement(dec)
 				depth--
+			case "title", "desc":
+				// The alt text of a drawing; text:title is a field of the body.
+				if isSVGName(v.Name) {
+					_ = skipElement(dec)
+					depth--
+				}
 			case "a":
 				hrefStack = append(hrefStack, sanitizeHref(xmlAttr(v, "href")))
 			case "image":
@@ -787,11 +838,28 @@ func collectODTInline(dec *xml.Decoder, sz *safeZip, docPath string, imgCount *i
 				if len(hrefStack) > 0 {
 					href = hrefStack[len(hrefStack)-1]
 				}
-				runs = append(runs, Run{Text: s, Href: href})
+				addRun(Run{Text: s, Href: href})
 			}
 		case xml.EndElement:
-			if v.Name.Local == "a" && len(hrefStack) > 0 {
-				hrefStack = hrefStack[:len(hrefStack)-1]
+			switch v.Name.Local {
+			case "a":
+				if len(hrefStack) > 0 {
+					hrefStack = hrefStack[:len(hrefStack)-1]
+				}
+			case "p", "h":
+				// The last end tag is the one of the element being read.
+				if len(boxStarts) == 0 {
+					break
+				}
+				start := boxStarts[len(boxStarts)-1]
+				boxStarts = boxStarts[:len(boxStarts)-1]
+				if strings.TrimSpace(runsPlainText(runs[start:])) == "" {
+					break
+				}
+				if !endsLine(runs[:start]) && !strings.HasPrefix(runs[start].Text, "\n") {
+					runs = slices.Insert(runs, start, Run{Text: "\n"})
+				}
+				pendingBreak = true
 			}
 			depth--
 		}
@@ -799,8 +867,24 @@ func collectODTInline(dec *xml.Decoder, sz *safeZip, docPath string, imgCount *i
 	return runs, imgs
 }
 
-func parseODTTable(dec *xml.Decoder) *Block {
+func isSVGName(n xml.Name) bool {
+	return strings.Contains(n.Space, "svg")
+}
+
+func parseODTTable(dec *xml.Decoder, sz *safeZip, docPath string, imgCount *int) []Block {
 	var all [][]string
+	var imgs []Block
+	readCell := func(dec *xml.Decoder) (string, error) {
+		runs, im := collectODTInline(dec, sz, docPath, imgCount)
+		imgs = append(imgs, im...)
+		var lines []string
+		for line := range strings.SplitSeq(runsPlainText(runs), "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				lines = append(lines, line)
+			}
+		}
+		return strings.Join(lines, "\n"), nil
+	}
 	depth := 1
 	for depth > 0 {
 		tok, err := dec.Token()
@@ -811,7 +895,7 @@ func parseODTTable(dec *xml.Decoder) *Block {
 		case xml.StartElement:
 			depth++
 			if v.Name.Local == "table-row" {
-				row, _, err := parseODSRow(dec)
+				row, _, err := parseODSRow(dec, readCell)
 				if err != nil {
 					break
 				}
@@ -827,11 +911,7 @@ func parseODTTable(dec *xml.Decoder) *Block {
 	if len(all) == 0 {
 		return nil
 	}
-	blk := &Block{Type: "table", Headers: all[0]}
-	if len(all) > 1 {
-		blk.Rows = all[1:]
-	}
-	return blk
+	return tableWithImages(all[0], all[1:], imgs)
 }
 
 // --- RTF ---

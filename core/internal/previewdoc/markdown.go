@@ -188,7 +188,7 @@ func (p *mdParser) walkBlock(n ast.Node, depth int) {
 		}
 		p.addBlocks(imgs)
 	case *east.Table:
-		p.addBlock(p.tableBlock(v, depth))
+		p.addBlocks(p.tableBlocks(v, depth))
 	case *ast.HTMLBlock:
 		blocks, outline := p.htmlBlocks(v)
 		for _, item := range outline {
@@ -243,7 +243,7 @@ func (p *mdParser) quoteRuns(q *ast.Blockquote, depth int) ([]Run, []Block) {
 				blocks, _ := p.htmlBlocks(v)
 				imgs = append(imgs, blocks...)
 			case *east.Table:
-				imgs = append(imgs, p.tableBlock(v, d))
+				imgs = append(imgs, p.tableBlocks(v, d)...)
 			case *ast.Paragraph, *ast.TextBlock, *ast.Heading:
 				r, im := p.inlineRuns(c, d)
 				if len(runs) > 0 && len(r) > 0 {
@@ -308,7 +308,7 @@ func (p *mdParser) listItems(list *ast.List, level, depth int, imgs *[]Block) []
 				runs = append(runs, r...)
 				*imgs = append(*imgs, im...)
 			case *east.Table:
-				*imgs = append(*imgs, p.tableBlock(v, depth+1))
+				*imgs = append(*imgs, p.tableBlocks(v, depth+1)...)
 			case *ast.HTMLBlock:
 				blocks, _ := p.htmlBlocks(v)
 				*imgs = append(*imgs, blocks...)
@@ -327,13 +327,15 @@ func (p *mdParser) listItems(list *ast.List, level, depth int, imgs *[]Block) []
 	return items
 }
 
-func (p *mdParser) tableBlock(t *east.Table, depth int) Block {
+func (p *mdParser) tableBlocks(t *east.Table, depth int) []Block {
+	var imgs []Block
 	var headers []string
 	var rows [][]string
 	for r := t.FirstChild(); r != nil; r = r.NextSibling() {
 		var cells []string
 		for c := r.FirstChild(); c != nil && len(cells) < maxTableCols; c = c.NextSibling() {
-			runs, _ := p.inlineRuns(c, depth+1)
+			runs, im := p.inlineRuns(c, depth+1)
+			imgs = append(imgs, im...)
 			cells = append(cells, strings.TrimSpace(runsPlainText(runs)))
 		}
 		if _, ok := r.(*east.TableHeader); ok {
@@ -342,7 +344,7 @@ func (p *mdParser) tableBlock(t *east.Table, depth int) Block {
 		}
 		rows = append(rows, cells)
 	}
-	return Block{Type: "table", Headers: headers, Rows: rows}
+	return tableWithImages(headers, rows, imgs)
 }
 
 func (p *mdParser) inlineRuns(n ast.Node, depth int) ([]Run, []Block) {

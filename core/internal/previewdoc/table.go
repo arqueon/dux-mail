@@ -737,7 +737,7 @@ func parseODSTable(ctx context.Context, dec *xml.Decoder, rowOffset, rowLimit in
 				if rep <= 0 {
 					rep = 1
 				}
-				vals, rCap, rowErr := parseODSRow(dec)
+				vals, rCap, rowErr := parseODSRow(dec, parseODSCell)
 				if errors.Is(rowErr, errZipBudget) {
 					scanCapped = true
 					break
@@ -818,7 +818,7 @@ func parseODSTable(ctx context.Context, dec *xml.Decoder, rowOffset, rowLimit in
 	return cols, rows, totalRows, hasMore, colCapped, scanCapped, nil
 }
 
-func parseODSRow(dec *xml.Decoder) ([]string, bool, error) {
+func parseODSRow(dec *xml.Decoder, readCell func(*xml.Decoder) (string, error)) ([]string, bool, error) {
 	var vals []string
 	var capped bool
 	depth := 1
@@ -838,7 +838,7 @@ func parseODSRow(dec *xml.Decoder) ([]string, bool, error) {
 				if rep <= 0 {
 					rep = 1
 				}
-				rawTxt, cellErr := parseODSCell(dec)
+				rawTxt, cellErr := readCell(dec)
 				if cellErr != nil {
 					return nil, false, cellErr
 				}
@@ -882,6 +882,12 @@ func parseODSCell(dec *xml.Decoder) (string, error) {
 			switch v.Name.Local {
 			case "annotation", "note":
 				if err := skipElement(dec); err != nil {
+					return "", err
+				}
+			case "title", "desc":
+				if !isSVGName(v.Name) {
+					depth++
+				} else if err := skipElement(dec); err != nil {
 					return "", err
 				}
 			default:
