@@ -2,6 +2,14 @@
 
 All notable changes to **Dux Mail** (`dux-mail`, formerly **DankMail** — `dmail` daemon, `dmail mcp` server, Quickshell UI, and the **Dux Mail** `dankmailUnread` Dux Shell companion) are documented in this file.
 
+## [0.11.1] - 2027-01-02
+
+### Fixed — Tables and Text Boxes in Attachment Previews (Parity with `dux-files`)
+- **Images in table cells** (Markdown, HTML, Word and OpenDocument) show after their table instead of being dropped. A table that only lays out images shows just the images.
+- **HTML tables:** line breaks and paragraphs inside a cell no longer join words.
+- **Word tables:** tabs inside a cell are kept, and a text box in a cell shows once instead of twice.
+- **OpenDocument:** paragraphs of a text box stay apart, tabs in table cells are kept, and the alt text of an image no longer shows as body text or inside spreadsheet cells.
+
 ## [0.11.0] - 2027-01-01
 
 ### Added — Selection Across Blocks in Attachment Previews
